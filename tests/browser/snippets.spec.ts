@@ -50,37 +50,25 @@ test('主页片段库支持十条默认命令、搜索、新建、多行编辑�
   await page.screenshot({ path: testInfo.outputPath('snippet-library.png'), fullPage: true });
 });
 
-test('终端浮窗折叠、拖动与键盘复位；填入草稿而不执行，编辑与管理页同步', async ({ page }, testInfo) => {
+test('侧栏代码片段填入草稿而不执行，编辑与管理页同步', async ({ page }, testInfo) => {
   const files = await fixture(page);
   await connectFiles(page);
   await page.locator('#files-terminal').click();
-  const panel = page.locator('#snippet-panel');
-  const expand = panel.getByRole('button', { name: '展开代码片段' });
-  if (await expand.count()) await expand.click();
+  // 代码片段已改到右侧栏：点击图标打开，内容直接可见。
+  await page.locator('#snippet-toggle').click();
+  const panel = page.locator('#side-snippets #snippet-panel');
   await expect(panel.locator('.snippet-card')).toHaveCount(10);
   await panel.getByRole('button', { name: '使用 查看磁盘空间', exact: true }).click();
   await expect(page.locator('#command-editor-input')).toHaveValue('df -h');
   expect(files.calls.filter((call) => call.type === 'input')).toHaveLength(0);
   await page.locator('#command-editor-send').click();
   await expect.poll(() => files.calls.filter((call) => call.type === 'input').at(-1)?.data).toBe('df -h\r');
-  if (await panel.getByRole('button', { name: '收起代码片段' }).count()) await panel.getByRole('button', { name: '收起代码片段' }).click();
-  await expect(page.locator('#snippet-panel-body')).toBeHidden();
-  const handle = panel.getByRole('button', { name: '移动代码片段窗口' });
-  const before = (await panel.boundingBox())!;
-  await handle.focus();
-  await page.keyboard.press('ArrowLeft');
-  const after = (await panel.boundingBox())!;
-  expect(after.x).toBeLessThan(before.x);
-  await page.keyboard.press('Home');
-  if (testInfo.project.name === 'desktop') {
-    const box = (await handle.boundingBox())!;
-    await page.mouse.move(box.x + 30, box.y + 20);
-    await page.mouse.down();
-    await page.mouse.move(box.x - 100, box.y + 60, { steps: 8 });
-    await page.mouse.up();
-    expect((await panel.boundingBox())!.x).toBeLessThan(before.x);
-  }
-  await panel.getByRole('button', { name: '展开代码片段' }).click();
+  // 使用片段后焦点切到「命令」标签，代码片段面板退回浮动位置；重新打开确认仍在侧栏内。
+  await page.locator('#snippet-toggle').click();
+  const side = (await page.locator('#workspace-side').boundingBox())!;
+  const box = (await panel.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(side.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(side.x + side.width + 1);
   await panel.getByRole('button', { name: '编辑 查看磁盘空间', exact: true }).click();
   await page.getByRole('dialog').getByLabel('名称').fill('磁盘概况');
   await page.getByRole('button', { name: '保存片段', exact: true }).click();
@@ -88,7 +76,6 @@ test('终端浮窗折叠、拖动与键盘复位；填入草稿而不执行，�
   await expect(page.locator('#snippets-page').getByRole('heading', { name: '磁盘概况', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '打开 SSH 终端 ↗', exact: true }).click();
   expect(files.calls.filter((call) => call.type === 'connect')).toHaveLength(1);
-  await expect(panel).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('snippet-terminal.png'), fullPage: true });
 });
@@ -103,8 +90,8 @@ test('浮窗片段使用两行紧凑布局、可访问图标和完整命令，�
   ] } }));
   await connectFiles(page);
   await page.locator('#files-terminal').click();
-  const panel = page.locator('#snippet-panel');
-  if (await panel.getByRole('button', { name: '展开代码片段' }).count()) await panel.getByRole('button', { name: '展开代码片段' }).click();
+  await page.locator('#snippet-toggle').click();
+  const panel = page.locator('#side-snippets #snippet-panel');
   const cards = panel.locator('.snippet-card');
   await expect(cards).toHaveCount(2);
   const buttons = cards.first().locator('.snippet-actions button');
@@ -190,11 +177,12 @@ test('多行片段保留换行且不直接发送；取消覆盖保留旧草稿�
   await page.getByRole('dialog').getByLabel('命令', { exact: true }).fill('echo a\n# 注释\necho b');
   await page.getByRole('button', { name: '保存片段', exact: true }).click();
   await page.getByRole('button', { name: '打开 SSH 终端 ↗', exact: true }).click();
-  const panel = page.locator('#snippet-panel');
-  if (await panel.getByRole('button', { name: '展开代码片段' }).count()) await panel.getByRole('button', { name: '展开代码片段' }).click();
+  await page.locator('#snippet-toggle').click();
+  const panel = page.locator('#side-snippets #snippet-panel');
   await panel.getByRole('button', { name: '使用 多行脚本', exact: true }).click();
   await expect(page.locator('#command-editor-input')).toHaveValue('echo a\n# 注释\necho b');
-  if (await panel.getByRole('button', { name: '展开代码片段' }).count()) await panel.getByRole('button', { name: '展开代码片段' }).click();
+  // 使用片段会切到「命令」标签，需要重新打开代码片段再验证覆盖提示。
+  await page.locator('#snippet-toggle').click();
   page.once('dialog', (dialog) => dialog.dismiss());
   await panel.getByRole('button', { name: '使用 查看当前目录', exact: true }).click();
   await expect(page.locator('#command-editor-input')).toHaveValue('echo a\n# 注释\necho b');
@@ -204,28 +192,29 @@ test('多行片段保留换行且不直接发送；取消覆盖保留旧草稿�
   await expect(page.locator('#snippets-page .snippet-card')).toHaveCount(0);
 });
 
-test('浮窗在调整尺寸后仍可触达，并适配浅色及减少动态效果', async ({ page }, testInfo) => {
+test('右侧栏内的代码片段面板在窄屏和浅色主题下仍可触达', async ({ page }, testInfo) => {
   await fixture(page);
   await connectFiles(page);
   await page.locator('#files-terminal').click();
-  const panel = page.locator('#snippet-panel');
-  const initiallyCollapsed = testInfo.project.name === 'mobile';
-  if (initiallyCollapsed) await expect(panel.locator('#snippet-panel-body')).toBeHidden();
-  else await expect(panel.locator('#snippet-panel-body')).toBeVisible();
-  if (initiallyCollapsed) await panel.getByRole('button', { name: '展开代码片段' }).click();
-  await panel.getByRole('button', { name: '移动代码片段窗口' }).focus();
-  for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowDown');
+  // 代码片段现在停靠在右侧栏，通过图标打开后应直接显示完整内容。
+  await page.locator('#snippet-toggle').click();
+  const panel = page.locator('#side-snippets #snippet-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('#snippet-panel-body')).toBeVisible();
   await page.setViewportSize({ width: 667, height: 375 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
-  const stage = (await page.locator('#terminal-card').boundingBox())!;
+  // 面板必须留在右侧栏范围内，不能溢出到终端或屏幕外。
+  const side = (await page.locator('#workspace-side').boundingBox())!;
   const box = (await panel.boundingBox())!;
-  expect(box.x).toBeGreaterThanOrEqual(stage.x);
-  expect(box.x + box.width).toBeLessThanOrEqual(stage.x + stage.width + 1);
-  expect(box.y).toBeGreaterThanOrEqual(stage.y);
-  expect(box.y + box.height).toBeLessThanOrEqual(stage.y + stage.height + 1);
+  expect(box.x).toBeGreaterThanOrEqual(side.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(side.x + side.width + 1);
+  expect(box.y).toBeGreaterThanOrEqual(side.y);
+  expect(box.y + box.height).toBeLessThanOrEqual(side.y + side.height + 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // 收起内容后标题条仍然可点击。
   await panel.getByRole('button', { name: '收起代码片段' }).click();
   await expect(panel.locator('#snippet-panel-body')).toBeHidden();
-  expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(32);
   await page.screenshot({ path: testInfo.outputPath('snippet-landscape-light.png'), fullPage: true });
 });

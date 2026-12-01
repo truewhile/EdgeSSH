@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { parse, stringify } from 'smol-toml';
 import { ensureDatabase } from '../scripts/cloudflare-d1.ts';
-import { createDeploymentConfig, createPreviewDeploymentConfig, readDeploymentSettings } from '../scripts/deployment-config.ts';
+import { createDeploymentConfig, createPreviewDeploymentConfig, createRoutes, readDeploymentSettings } from '../scripts/deployment-config.ts';
 
 const templateText = await readFile(new URL('../wrangler.toml', import.meta.url), 'utf8');
 const template = parse(templateText);
@@ -68,12 +68,36 @@ test('worker, database and custom domain can be configured for another account',
     ...env, CLOUDFLARE_ACCOUNT_ID: 'b'.repeat(32), WORKER_NAME: 'my-ssh', CUSTOM_DOMAIN: 'ssh.example.com',
   });
   assert.equal(custom.databaseName, 'my-ssh-accounts');
+  assert.equal(custom.isRouter, false);
   const config = createDeploymentConfig(template, custom, { ...database, name: custom.databaseName });
   assert.equal(config.name, 'my-ssh');
   assert.equal(config.account_id, 'b'.repeat(32));
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.deepEqual(config.routes, [{ pattern: 'ssh.example.com', custom_domain: true }]);
+});
+
+test('IS_ROUTER switches the custom domain into a plain Workers route', () => {
+  const routed = readDeploymentSettings(template, {
+    ...env, CUSTOM_DOMAIN: 'ssh.linkmy.fun', IS_ROUTER: 'true',
+  });
+  assert.equal(routed.isRouter, true);
+  assert.equal(routed.customDomain, 'ssh.linkmy.fun');
+  const config = createDeploymentConfig(template, routed, database, { hostname: 'ssh.linkmy.fun' });
+  // 普通路由使用字符串形式：不带 custom_domain，交给 Wrangler 按主机名推断 Zone。
+  assert.deepEqual(config.routes, ['ssh.linkmy.fun/*']);
+  // 入口关闭备用 workers.dev，路由与自定义域名互斥，避免同一主机名叠加两种绑定。
+  assert.equal(config.workers_dev, false);
+  assert.deepEqual(createRoutes('ssh.example.com', false), [{ pattern: 'ssh.example.com', custom_domain: true }]);
+  assert.deepEqual(createRoutes('ssh.example.com', true), ['ssh.example.com/*']);
+  assert.equal(createRoutes(undefined, true), undefined);
+});
+
+test('IS_ROUTER accepts only true or false and requires a hostname', () => {
+  assert.equal(readDeploymentSettings(template, { ...env, IS_ROUTER: '' }).isRouter, false);
+  assert.equal(readDeploymentSettings(template, { ...env, CUSTOM_DOMAIN: 'ssh.example.com', IS_ROUTER: 'TRUE' }).isRouter, true);
+  assert.throws(() => readDeploymentSettings(template, { ...env, CUSTOM_DOMAIN: 'ssh.example.com', IS_ROUTER: 'yes' }), /IS_ROUTER/);
+  assert.throws(() => readDeploymentSettings(template, { ...env, IS_ROUTER: 'true' }), /IS_ROUTER.*CUSTOM_DOMAIN/);
 });
 
 test('explicit database settings and manually configured template values are respected', () => {
@@ -225,6 +249,7 @@ test('Actions asks for email, keeps Token private and uses the shared deploy ent
   assert.equal(workflow.includes('secrets.ACCESS_AUD'), false);
   assert.equal(workflow.includes('secrets.ACCESS_TEAM_DOMAIN'), false);
   assert.ok(workflow.includes('CUSTOM_DOMAIN: ${{ secrets.CUSTOM_DOMAIN || vars.CUSTOM_DOMAIN }}'));
+  assert.ok(workflow.includes('IS_ROUTER: ${{ vars.IS_ROUTER }}'));
   assert.ok(workflow.includes('run: npm run deploy:validate'));
   // Windows 检出可能使用 CRLF，部署命令契约不应依赖本地换行格式。
   assert.match(workflow, /run: npm run deploy\r?\n/);

@@ -7,6 +7,7 @@ import './snippets.css';
 export class Snippets {
   readonly page = document.createElement('section');
   private readonly store = new SnippetStore();
+  private readonly panel: SnippetPanel;
 
   constructor(container: HTMLElement, use: (snippet: Snippet) => void, openTerminal: () => void, openLibrary: () => void) {
     const editor = new SnippetEditor(this.store);
@@ -20,8 +21,19 @@ export class Snippets {
       <button type="button" class="snippet-open-terminal">打开 SSH 终端 ↗</button></header>`;
     this.page.querySelector('.snippet-open-terminal')!.addEventListener('click', openTerminal);
     this.page.append(new SnippetList(this.store, editor).root);
-    new SnippetPanel(container, this.store, editor, use, openLibrary);
+    // 初始收起：展开的浮窗会挡住侧栏图标。停靠到右侧栏后由 dock() 展开内容。
+    this.panel = new SnippetPanel(container, this.store, editor, use, openLibrary);
+    this.panel.collapse();
   }
+
+  /** 把代码片段面板停靠进右侧栏，并展开内容。 */
+  dock(host: HTMLElement): void {
+    this.panel.dock(host);
+    this.panel.expand();
+  }
+
+  /** 展开代码片段内容（从侧栏图标打开时调用）。 */
+  expand(): void { this.panel.expand(); }
 
   show(): void {
     this.page.hidden = false; void this.store.load(true);

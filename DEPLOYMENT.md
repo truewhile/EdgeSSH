@@ -19,6 +19,7 @@
 | `AUTH_PROVIDER` | Variable | `cloudflare`（默认） | `github` |
 | `CLOUDFLARE_API_TOKEN` | Secret | 必填 | 必填 |
 | `CUSTOM_DOMAIN` | Variable | 推荐填写实际主机名 | 推荐填写实际主机名 |
+| `IS_ROUTER` | Variable | 可选；`true` 时把 `CUSTOM_DOMAIN` 绑定为路由 `域名/*` 而非自定义域名 | 可选；同上 |
 | `PREVIEW_DOMAIN` | Variable | 可选；仅部署独立预览 Worker 时使用 | 可选；仅部署独立预览 Worker 时使用 |
 | `ADMIN_EMAIL` | Variable | 管理员邮箱 | 不需要 |
 | `GH_CLIENT_ID` | Variable | 不需要 | OAuth App 的 Client ID |
@@ -26,7 +27,9 @@
 | `GH_ADMIN` | Variable | 不需要 | 首次启用时用于解析数字 ID 的 GitHub 用户名 |
 | `GH_ADMIN_ID` | Variable | 不需要 | 通常不填；显式更换管理员时填写新的数字用户 ID |
 
-`CUSTOM_DOMAIN` 只填完整主机名，不带 `https://`、路径或通配符。域名必须由部署账户的 Cloudflare Zone 管理；Action 会自动绑定 Worker，Cloudflare 负责 DNS 与证书。需要使用免费 `workers.dev` 地址时将它留空，不能填写 `*.workers.dev`。
+`CUSTOM_DOMAIN` 只填完整主机名，不带 `https://`、路径或通配符。域名必须由部署账户的 Cloudflare Zone 管理；默认情况下 Action 会把该主机名绑定为 **Workers 自定义域名（Custom Domain）**，由 Cloudflare 负责 DNS 与证书。需要使用免费 `workers.dev` 地址时将它留空，不能填写 `*.workers.dev`。
+
+如果该主机名已经绑定到其他服务或其他 DNS 来源，不希望由 Workers 接管整条主机名的自定义域名，可再设置 Variable `IS_ROUTER=true`：此时改为添加普通 **Workers 路由（Workers Route）**，即 `CUSTOM_DOMAIN/*`（例如 `CUSTOM_DOMAIN=ssh.linkmy.fun` 时生成 `ssh.linkmy.fun/*`）。路由模式把该主机名的全部路径交给 Worker，因此需要 **区域（Zone）> Workers 路由（Workers Routes）：编辑（Edit）** 权限，见下文“API Token 权限”。`IS_ROUTER` 只能填 `true` 或 `false`，且必须与 `CUSTOM_DOMAIN` 同时使用；两种绑定互斥，不会同时添加。普通路由不接管 DNS 记录，若该主机名尚无解析，仍需把 DNS 指向 Cloudflare 代理的源站地址。
 
 从旧版 GitHub 登录配置升级时，先在仓库 Actions 设置中将 `GITHUB_CLIENT_ID`、`GITHUB_ADMIN`（如有）分别改为 `GH_CLIENT_ID`、`GH_ADMIN`，并将原 `GITHUB_CLIENT_SECRET` 的值重新保存为 **Secret** `GH_CLIENT_SECRET`。若曾显式设置 `GITHUB_ADMIN_ID`，改为 `GH_ADMIN_ID`。完成这些配置后再合并或拉取新版并运行 Deploy；旧 Secret 无法从 GitHub 读回，不要为迁移更换 OAuth App 或 `ENCRYPTION_KEY`。已有管理员数字 ID 会从 D1 沿用。
 
@@ -143,7 +146,9 @@ Cloudflare 可能拆分、合并或重命名 Access 权限。若 Cloudflare 登�
 
 账户资源（Account Resources）只选择实际部署账户。若 Token 可访问多个账户，设置 Actions Variable `CLOUDFLARE_ACCOUNT_ID`，脚本不会猜测目标账户。GitHub 登录模式完全不调用 Access API，因此不需要两项 Access 权限。
 
-EdgeSSH 的 `CUSTOM_DOMAIN` 使用账户级 **Workers 自定义域名（Workers Custom Domains）** API，该能力由 **Workers 脚本（Workers Scripts）：编辑（Edit）** 覆盖；现有配置不使用普通 Workers 路由。因此，无论使用 `workers.dev` 还是 `CUSTOM_DOMAIN`，都不需要模板自带的 **区域（Zone）> Workers 路由（Workers Routes）：编辑（Edit）** 或 **区域（Zone）：读取（Read）**。只有自行把 `wrangler` 配置改成普通 route pattern 时，才需要把这两项 Zone 权限加回并限定到目标 Zone。
+EdgeSSH 的 `CUSTOM_DOMAIN` 默认使用账户级 **Workers 自定义域名（Workers Custom Domains）** API，该能力由 **Workers 脚本（Workers Scripts）：编辑（Edit）** 覆盖；该模式不使用普通 Workers 路由。因此，默认使用 `workers.dev` 或自定义域名时，都不需要模板自带的 **区域（Zone）> Workers 路由（Workers Routes）：编辑（Edit）** 或 **区域（Zone）：读取（Read）**。
+
+设置 `IS_ROUTER=true` 后改为绑定普通 Workers 路由 `CUSTOM_DOMAIN/*`，此时必须补齐这两项并限定到目标 Zone：Wrangler 需要 **区域（Zone）：读取（Read）** 按主机名查找 Zone，需要 **区域（Zone）> Workers 路由（Workers Routes）：编辑（Edit）** 创建和更新路由。只有自己把 `wrangler` 配置改成普通 route pattern 时同样需要它们。
 
 EdgeSSH 不使用 **Workers KV 存储（Workers KV Storage）** 或 **R2 存储（Workers R2 Storage）**；可以移除模板自带的 KV 权限，也不要额外授予 R2。维护者发布独立文档站时另需 **账户（Account）> Cloudflare Pages（Cloudflare Pages）：编辑（Edit）**，普通 EdgeSSH 部署不需要。
 
@@ -170,7 +175,7 @@ API Token 只存 GitHub Secret，不放普通变量、代码或命令行输入�
 
 1. 校验本地配置，运行类型检查、测试、前端构建和 Wrangler dry-run。
 2. 自动发现唯一账户（显式账户 ID 优先），读取现有 Worker Secret **名称**，不尝试读取密钥明文。
-3. 有 `CUSTOM_DOMAIN` 时使用该入口；否则读取账户 `workers.dev` 子域，未注册时自动注册确定性名称。已有子域不改名，避免影响其他 Worker。
+3. 有 `CUSTOM_DOMAIN` 时使用该入口；`IS_ROUTER=true` 时把它绑定为路由 `域名/*`，否则绑定为 Workers 自定义域名；没有 `CUSTOM_DOMAIN` 时读取账户 `workers.dev` 子域，未注册时自动注册确定性名称。已有子域不改名，避免影响其他 Worker。
 4. 根据 `AUTH_PROVIDER` 仅准备所选认证：Cloudflare 普通重部署核对实际入口仍有 Access 网关，首次启用或从 GitHub 切回时核对应用、策略、Team Domain 与 AUD；GitHub 首次解析并固定管理员数字 ID，后续直接复用。
 5. GitHub 模式不调用 Zero Trust API；Cloudflare 模式不需要 GitHub OAuth 参数。既有 Access 应用不重写人工 IdP 配置。
 6. 按 ID 或名称复用 D1，不存在才创建；指定 ID 不存在时直接失败，不用新空库替代。
@@ -180,7 +185,7 @@ API Token 只存 GitHub Secret，不放普通变量、代码或命令行输入�
 
 生产任务通过 concurrency 串行运行，失败可修正原因后重跑，已创建的资源会复用。请勿用多个仓库同时管理同一个 Worker。
 
-设置自定义域名时关闭备用 `workers.dev` 入口；两个 Worker 都关闭 Cloudflare 版本预览 URL；独立 workflow 发布专用 preview Worker 的正式地址。Cloudflare 模式校验 Access JWT；GitHub 模式使用 state、PKCE 和签名 HttpOnly Cookie。缺少认证不降级为匿名 SSH。
+设置自定义域名时关闭备用 `workers.dev` 入口；`IS_ROUTER=true` 使用普通路由时同样关闭该入口。两个 Worker 都关闭 Cloudflare 版本预览 URL；独立 workflow 发布专用 preview Worker 的正式地址。Cloudflare 模式校验 Access JWT；GitHub 模式使用 state、PKCE 和签名 HttpOnly Cookie。缺少认证不降级为匿名 SSH。
 
 ## 官方强制更新
 
@@ -205,6 +210,8 @@ EdgeSSH-Auto-Update: true
 | `D1_DATABASE_ID` | Variable | 指定已有 D1 UUID，不填则按名称查找 |
 | `ACCESS_IDP_IDS` | Variable | 新应用采用的 IdP UUID，多个用逗号分隔 |
 | `GH_ADMIN_ID` | Variable | 仅显式更换 GitHub 管理员时填写数字用户 ID |
+| `CUSTOM_DOMAIN` | Variable | `ssh.example.com`；留空使用 `workers.dev` |
+| `IS_ROUTER` | Variable | `true` 时把 `CUSTOM_DOMAIN` 绑定为路由 `域名/*`；默认 `false`（自定义域名） |
 | `PREVIEW_DOMAIN` | Variable | 仅 `部署预览 Worker` 使用；留空为 `<WORKER_NAME>-preview.<账户子域>.workers.dev` |
 | `ENCRYPTION_KEY` | Secret，仅恢复/迁移使用 | 仅 Worker 尚无密钥时使用；已有密钥不会覆盖 |
 

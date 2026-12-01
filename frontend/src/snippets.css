@@ -48,8 +48,15 @@ body[data-view='snippets'] { overflow-y: auto; background: var(--home-bg); }
 .snippet-empty p { font-size: 13px; line-height: 1.6; }
 /* 浮窗依附完整工作台而非 xterm 区域，避免手机横屏时被展开的命令编辑器挤到不可操作。 */
 .terminal-card:has(> .snippet-panel) { position: relative; }
-.snippet-panel { position: absolute; z-index: 5; right: 12px; top: 54px; width: 320px; max-width: calc(100% - 16px); max-height: min(480px, calc(100% - 68px)); border: 1px solid var(--snip-border); border-radius: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
+/* 右侧有 44px 图标轨道，浮窗默认位置需要让开它，避免遮住图标点击。 */
+.snippet-panel { position: absolute; z-index: 5; right: 56px; top: 54px; width: 320px; max-width: calc(100% - 60px); max-height: min(480px, calc(100% - 68px)); border: 1px solid var(--snip-border); border-radius: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
 .snippet-panel.is-collapsed { width: 186px; }
+/* 停靠到右侧栏：浮窗变成普通的可伸缩面板，不再绝对定位或限制高度。 */
+.snippet-panel.is-side-hosted { position: static; z-index: auto; width: auto; max-width: none; max-height: none; height: 100%; border: 0; border-radius: 0; box-shadow: none; }
+.snippet-panel.is-side-hosted.is-collapsed { width: auto; }
+.snippet-panel.is-side-hosted .snippet-drag { cursor: default; }
+.snippet-panel.is-side-hosted .snippet-grip { display: none; }
+.snippet-side { display: flex; flex-direction: column; }
 .snippet-panel-heading { display: flex; flex-shrink: 0; align-items: center; padding: 6px; border-bottom: 1px solid var(--snip-border); }
 .is-collapsed .snippet-panel-heading { border-bottom: 0; }
 .is-collapsed .snippet-manage { display: none; }

@@ -314,6 +314,11 @@ const ui = {
   processManagerPanel: element<HTMLElement>('process-manager-panel'),
   eventToggle: element<HTMLButtonElement>('event-toggle'),
   eventLog: element<HTMLElement>('event-log'),
+  commandEditorTab: element<HTMLButtonElement>('command-editor-toggle'),
+  commandEditor: element<HTMLElement>('command-editor'),
+  snippetToggle: element<HTMLButtonElement>('snippet-toggle'),
+  sideSnippets: element<HTMLElement>('side-snippets'),
+  sideResizer: element<HTMLElement>('side-resizer'),
   toastRegion: element<HTMLElement>('toast-region'),
   hostKeyDialog: element<HTMLDialogElement>('host-key-dialog'),
   hostKeyIcon: element<HTMLElement>('host-key-icon'),
@@ -392,6 +397,7 @@ let profiles: SavedProfile[] = [];
 let dashboard: Dashboard | undefined;
 let keychain: Keychain;
 let filePage: FilePage | undefined;
+let snippets: Snippets | undefined;
 let hostKeys: Record<string, string> = {};
 let socket: WebSocket | null = null;
 let connectionState: ConnectionState = 'idle';
@@ -685,6 +691,8 @@ terminalTools = createTerminalTools({
   focusTerminal: () => terminal.focus(),
   refitTerminal: () => fitTerminal(true),
   localize: bilingual,
+  isEditorVisible: () => activeWorkspaceTab === 'command',
+  onEditorClose: () => { if (activeWorkspaceTab === 'command') setWorkspaceTab(null); },
 });
 fileManager = new FileManager({
   elements: collectFileManagerElements(),
@@ -1413,29 +1421,152 @@ function sendHostKeyDecision(accept: boolean): void {
     : bilingual('主机密钥已拒绝。', 'Host key rejected.'), 'host-key', !accept);
 }
 
-type WorkspaceTab = 'files' | 'processes' | 'log';
+type WorkspaceTab = 'files' | 'processes' | 'log' | 'command' | 'snippets';
 let activeWorkspaceTab: WorkspaceTab | null = null;
 
+const SIDE_WIDTH_STORAGE_KEY = 'workers-webssh.side-width';
+const MIN_SIDE_WIDTH = 260;
+const MAX_SIDE_WIDTH = 760;
+let sideWidth = Number(localStorage.getItem(SIDE_WIDTH_STORAGE_KEY)) || 440;
+
+function sideTabButtons(): Record<WorkspaceTab, HTMLButtonElement> {
+  return {
+    files: ui.fileManagerTab,
+    processes: ui.processManagerTab,
+    log: ui.eventToggle,
+    command: ui.commandEditorTab,
+    snippets: ui.snippetToggle,
+  };
+}
+
+function sideTabPanels(): Record<WorkspaceTab, HTMLElement> {
+  return {
+    files: ui.fileManagerPanel,
+    processes: ui.processManagerPanel,
+    log: ui.eventLog,
+    command: ui.commandEditor,
+    snippets: ui.sideSnippets,
+  };
+}
+
+/** 侧栏宽度：夹取到当前可用空间内，写回 CSS 变量与 ARIA。 */
+function applySideWidth(): void {
+  // 工作台在仪表板视图下宽高为 0；此时不能按可用空间收敛，否则默认宽度会被永久压到最小值。
+  const available = ui.terminalCard.clientWidth;
+  if (available > 0) {
+    const max = Math.max(MIN_SIDE_WIDTH, Math.min(MAX_SIDE_WIDTH, available * 0.72));
+    sideWidth = Math.round(Math.min(max, Math.max(MIN_SIDE_WIDTH, sideWidth)));
+    ui.sideResizer.setAttribute('aria-valuemax', String(Math.round(max)));
+  }
+  ui.terminalCard.style.setProperty('--side-width', `${sideWidth}px`);
+  ui.sideResizer.setAttribute('aria-valuemin', String(MIN_SIDE_WIDTH));
+  ui.sideResizer.setAttribute('aria-valuenow', String(sideWidth));
+}
+
+function installSideResizer(): void {
+  const resizer = ui.sideResizer;
+  let pointerId = -1;
+  let startX = 0;
+  let startWidth = 0;
+
+  const onMove = (event: PointerEvent) => {
+    if (event.pointerId !== pointerId) return;
+    // 侧栏在右侧：指针向左移动（clientX 变小）让侧栏变宽。
+    sideWidth = startWidth + (startX - event.clientX);
+    applySideWidth();
+    fitTerminal(true);
+  };
+
+  const endDrag = () => {
+    if (pointerId === -1) return;
+    resizer.removeEventListener('pointermove', onMove);
+    resizer.removeEventListener('pointerup', endDrag);
+    resizer.removeEventListener('pointercancel', endDrag);
+    if (resizer.hasPointerCapture(pointerId)) resizer.releasePointerCapture(pointerId);
+    pointerId = -1;
+    ui.terminalCard.classList.remove('side-resizing');
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    try { localStorage.setItem(SIDE_WIDTH_STORAGE_KEY, String(sideWidth)); } catch { /* 会话内仍生效。 */ }
+    fitTerminal(true);
+  };
+
+  resizer.addEventListener('pointerdown', (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    pointerId = event.pointerId;
+    startX = event.clientX;
+    startWidth = sideWidth;
+    resizer.setPointerCapture(pointerId);
+    ui.terminalCard.classList.add('side-resizing');
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    resizer.addEventListener('pointermove', onMove);
+    resizer.addEventListener('pointerup', endDrag);
+    resizer.addEventListener('pointercancel', endDrag);
+  });
+
+  resizer.addEventListener('keydown', (event: KeyboardEvent) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === 'Home') sideWidth = MIN_SIDE_WIDTH;
+    else if (event.key === 'End') sideWidth = MAX_SIDE_WIDTH;
+    else sideWidth += event.key === 'ArrowLeft' ? 24 : -24;
+    applySideWidth();
+    try { localStorage.setItem(SIDE_WIDTH_STORAGE_KEY, String(sideWidth)); } catch { /* ignore */ }
+    fitTerminal(true);
+  });
+
+  new ResizeObserver(() => {
+    if (ui.terminalCard.classList.contains('side-resizing')) return;
+    applySideWidth();
+  }).observe(ui.terminalCard);
+}
+
 function setWorkspaceTab(tab: WorkspaceTab | null, focus = false, rovingTab = tab ?? activeWorkspaceTab ?? 'files'): void {
-  const filesActive = tab === 'files';
-  const processesActive = tab === 'processes';
-  const logActive = tab === 'log';
+  // 独立文件页会把面板搬进自己的插槽；回到工作台时必须重新挂回侧栏，否则面板会停在不可见的位置。
+  const panelSlot = document.getElementById('side-panels');
+  if (panelSlot && ui.fileManagerPanel.parentElement !== panelSlot) {
+    panelSlot.append(ui.fileManagerPanel);
+    ui.fileManagerPanel.setAttribute('role', 'tabpanel');
+    ui.fileManagerPanel.setAttribute('aria-labelledby', 'file-manager-tab');
+  }
   activeWorkspaceTab = tab;
   ui.terminalCard.classList.toggle('workspace-panel-open', tab !== null);
-  ui.fileManagerPanel.hidden = !filesActive;
-  ui.processManagerPanel.hidden = !processesActive;
-  ui.eventLog.hidden = !logActive;
-  ui.fileManagerTab.setAttribute('aria-selected', String(filesActive));
-  ui.processManagerTab.setAttribute('aria-selected', String(processesActive));
-  ui.eventToggle.setAttribute('aria-selected', String(logActive));
-  ui.fileManagerTab.setAttribute('aria-expanded', String(filesActive));
-  ui.processManagerTab.setAttribute('aria-expanded', String(processesActive));
-  ui.eventToggle.setAttribute('aria-expanded', String(logActive));
-  ui.fileManagerTab.tabIndex = rovingTab === 'files' ? 0 : -1;
-  ui.processManagerTab.tabIndex = rovingTab === 'processes' ? 0 : -1;
-  ui.eventToggle.tabIndex = rovingTab === 'log' ? 0 : -1;
-  if (logActive) requestAnimationFrame(() => { ui.eventLog.scrollTop = ui.eventLog.scrollHeight; });
-  if (focus) ({ files: ui.fileManagerTab, processes: ui.processManagerTab, log: ui.eventToggle })[rovingTab].focus();
+  const buttons = sideTabButtons();
+  const panels = sideTabPanels();
+  for (const [name, button] of Object.entries(buttons)) {
+    const active = tab === name;
+    button.setAttribute('aria-selected', String(active));
+    button.setAttribute('aria-expanded', String(active));
+    button.tabIndex = rovingTab === name ? 0 : -1;
+  }
+  for (const [name, panel] of Object.entries(panels)) {
+    panel.hidden = tab !== name;
+  }
+  // 独立文件页会把面板搬进自己的插槽并改写 role；回到侧栏时必须还原，否则无障碍语义与布局都会错位。
+  if (panelSlot && ui.fileManagerPanel.parentElement !== panelSlot) {
+    panelSlot.append(ui.fileManagerPanel);
+    ui.fileManagerPanel.setAttribute('role', 'tabpanel');
+    ui.fileManagerPanel.setAttribute('aria-labelledby', 'file-manager-tab');
+  }
+  // 「代码片段」把它整体搬进右侧栏槽位；其余标签打开时需要搬回卡片，避免继续遮挡侧栏。
+  const snippetPanel = document.getElementById('snippet-panel');
+  const slot = document.querySelector<HTMLElement>('.side-snippets');
+  if (snippetPanel && slot) {
+    const host = tab === 'snippets';
+    snippetPanel.classList.toggle('is-side-hosted', host);
+    if (host) {
+      if (snippetPanel.parentElement !== slot) slot.append(snippetPanel);
+      // 从侧栏图标打开时内容必须展开；收起状态只由面板自身的标题按钮控制。
+      snippets?.expand();
+    }
+    // 未停靠时留在卡片里但整体隐藏，避免浮动窗口遮住侧栏图标。
+    snippetPanel.style.display = host ? '' : 'none';
+  }
+  if (tab !== null) applySideWidth();
+  if (tab === 'log') requestAnimationFrame(() => { ui.eventLog.scrollTop = ui.eventLog.scrollHeight; });
+  if (focus) buttons[rovingTab].focus();
   requestAnimationFrame(() => fitTerminal(true));
 }
 
@@ -1444,13 +1575,15 @@ function toggleWorkspaceTab(tab: WorkspaceTab): void {
 }
 
 function handleWorkspaceTabKey(event: KeyboardEvent): void {
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
-  const tabs: WorkspaceTab[] = ['files', 'processes', 'log'];
-  const current = tabs.findIndex((tab) => ({ files: ui.fileManagerTab, processes: ui.processManagerTab, log: ui.eventToggle })[tab] === event.currentTarget);
+  const tabs: WorkspaceTab[] = ['files', 'processes', 'log', 'command', 'snippets'];
+  const buttons = sideTabButtons();
+  const current = tabs.findIndex((tab) => buttons[tab] === event.currentTarget);
+  const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
   const next = event.key === 'Home' ? 0
     : event.key === 'End' ? tabs.length - 1
-      : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      : (current + (forward ? 1 : -1) + tabs.length) % tabs.length;
   setWorkspaceTab(tabs[next], true);
 }
 
@@ -2267,6 +2400,9 @@ document.addEventListener('fullscreenchange', () => {
 ui.fileManagerTab.addEventListener('click', () => toggleWorkspaceTab('files'));
 ui.processManagerTab.addEventListener('click', () => toggleWorkspaceTab('processes'));
 ui.eventToggle.addEventListener('click', () => toggleWorkspaceTab('log'));
+ui.commandEditorTab.addEventListener('click', () => toggleWorkspaceTab('command'));
+ui.snippetToggle.addEventListener('click', () => toggleWorkspaceTab('snippets'));
+installSideResizer();
 ui.fileManagerTab.addEventListener('keydown', handleWorkspaceTabKey);
 ui.processManagerTab.addEventListener('keydown', handleWorkspaceTabKey);
 ui.eventToggle.addEventListener('keydown', handleWorkspaceTabKey);
@@ -2364,18 +2500,17 @@ async function initialize(): Promise<void> {
   dashboard = new Dashboard({
     keychain,
     files: filePage,
-    snippets: new Snippets(ui.terminalCard, (snippet) => {
+    snippets: snippets = new Snippets(ui.terminalCard, (snippet) => {
       // 片段只进入草稿，尤其多行命令不能通过粘贴意外立即执行。
       const input = document.getElementById('command-editor-input') as HTMLTextAreaElement;
       if (input.value.trim() && input.value !== snippet.command
         && !confirm(bilingual('替换命令编辑器中的现有内容？', 'Replace the current command draft?'))) return;
       input.value = snippet.command;
       input.dispatchEvent(new Event('input'));
-      if (document.getElementById('command-editor')!.hidden) document.getElementById('command-editor-toggle')!.click();
+      if (activeWorkspaceTab !== 'command') setWorkspaceTab('command');
       input.focus();
       toast(bilingual('已填入命令编辑器，确认后再发送。', 'Added to the command editor. Review before sending.'), 'info');
-    }, () => dashboard?.openWorkspace(), () => dashboard?.showSnippets()),
-    refresh: async () => {
+    }, () => dashboard?.openWorkspace(), () => dashboard?.showSnippets()),    refresh: async () => {
       profiles = await loadProfiles();
       renderProfiles();
       return profiles;

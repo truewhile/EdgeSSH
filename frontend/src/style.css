@@ -1022,7 +1022,7 @@ button:disabled {
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   overflow: hidden;
   padding: 18px;
   background:
@@ -1295,22 +1295,31 @@ button:disabled {
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: minmax(0, 1fr) minmax(34px, 0fr);
+  grid-template-columns: minmax(0, 1fr) 44px;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "pane side";
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--terminal);
   box-shadow: var(--shadow);
-  transition: grid-template-rows 220ms cubic-bezier(0.2, 0.75, 0.2, 1);
+  transition: grid-template-columns 220ms cubic-bezier(0.2, 0.75, 0.2, 1);
 }
 
+/* 收起的侧栏只保留 44px 图标轨道；打开后由 --side-width 决定宽度。
+   拖动期间关闭过渡，让分隔条实时跟随指针。 */
 .terminal-card.workspace-panel-open {
-  grid-template-rows: minmax(0, 1.618fr) minmax(34px, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(240px, var(--side-width, 440px));
+}
+
+.terminal-card.side-resizing {
+  transition: none;
+  user-select: none;
 }
 
 @media (max-width: 760px) {
   .terminal-card.workspace-panel-open {
-    grid-template-rows: minmax(0, 1fr) minmax(34px, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 86vw);
   }
 }
 
@@ -1318,6 +1327,7 @@ button:disabled {
   display: grid;
   min-width: 0;
   min-height: 0;
+  grid-area: pane;
   grid-template-rows: 42px minmax(0, 1fr) auto;
   overflow: hidden;
 }
@@ -1799,39 +1809,15 @@ button:disabled {
 }
 
 .workspace-dock {
-  display: grid;
-  min-width: 0;
-  min-height: 0;
-  grid-template-rows: 34px minmax(0, 1fr);
-  overflow: hidden;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
+  display: none;
 }
 
 .dock-tabs {
-  display: flex;
-  height: 100%;
-  flex: 0 0 auto;
-  align-items: stretch;
-  margin-right: -11px;
+  display: none;
 }
 
 .dock-tab {
-  position: relative;
-  display: inline-flex;
-  min-width: 92px;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 13px;
-  border: 0;
-  border-left: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 650;
+  display: none;
 }
 
 .dock-tab-icon {
@@ -1874,6 +1860,164 @@ button:disabled {
   height: 2px;
   background: var(--accent);
   content: '';
+}
+
+/* ── 右侧工作区侧栏 ─────────────────────────────────────────────── */
+/* 图标轨道钉在最右侧；点击图标后面板向左展开，占住终端与轨道之间。 */
+.workspace-side {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-area: side;
+  grid-template-columns: 0px minmax(0, 1fr) 44px;
+  grid-template-areas: 'resizer panels rail';
+  overflow: hidden;
+  border-left: 1px solid var(--term-border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* 展开时让出拖动把手；左边界改由把手绘制，避免出现双线。 */
+.terminal-card.workspace-panel-open .workspace-side {
+  grid-template-columns: 6px minmax(0, 1fr) 44px;
+  border-left-color: transparent;
+}
+
+.side-rail {
+  display: flex;
+  min-height: 0;
+  grid-area: rail;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 0;
+  overflow-y: auto;
+  background: var(--surface-2);
+  scrollbar-width: none;
+}
+
+.side-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.rail-tab {
+  display: inline-flex;
+  height: 38px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.rail-tab svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+
+.rail-tab:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.rail-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.rail-tab[aria-selected='true'] {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+}
+
+.side-panels {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-area: panels;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.side-panel {
+  min-width: 0;
+  min-height: 0;
+  grid-area: 1 / 1;
+  overflow: hidden;
+}
+
+.side-panel[hidden] {
+  display: none;
+}
+
+/* 拖动把手：展开时独占侧栏最左侧一列，拖动即可改写面板宽度。 */
+.side-resizer {
+  position: relative;
+  z-index: 4;
+  grid-area: resizer;
+  width: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.side-resizer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--border);
+  content: '';
+  transition: background 120ms ease, width 120ms ease;
+}
+
+.side-resizer:hover::after,
+.side-resizer:focus-visible::after,
+.terminal-card.side-resizing .side-resizer::after {
+  width: 2px;
+  background: var(--accent);
+}
+
+.side-resizer:focus-visible {
+  outline: none;
+}
+
+.terminal-card:not(.workspace-panel-open) .side-resizer {
+  display: none;
+}
+
+/* 窄屏上侧栏按视口宽度铺开，拖动把手没有意义，收起以免误触。 */
+@media (max-width: 760px) {
+  .terminal-card.workspace-panel-open .workspace-side {
+    grid-template-columns: 0px minmax(0, 1fr) 44px;
+    border-left-color: var(--term-border);
+  }
+
+  .terminal-card.workspace-panel-open .side-resizer {
+    display: none;
+  }
+}
+
+.workspace-status {
+  min-width: 0;
+  margin: 8px 2px 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .event-log {

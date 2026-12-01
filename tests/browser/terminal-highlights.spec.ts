@@ -51,7 +51,8 @@ test('SSH 输出按语义着色，保留原文和 ANSI，并支持切换主题',
   await expect.poll(() => paintedText(success, 'rgb(198, 156, 255)')).toBe('/应用/日志');
   await expect(ansi.locator('.xterm-fg-2')).toHaveText('ERROR');
   await expect.poll(() => paintedText(ansi, RED)).toBe('');
-  await page.addStyleTag({ content: '#snippet-panel, #toast-region { display: none !important; }' });
+  await page.locator('#command-editor-toggle').click();
+  await expect(page.locator('#command-editor')).toBeVisible();
   await page.locator('#command-editor-close').click();
   await page.locator('#terminal-card').screenshot({ path: testInfo.outputPath('semantic-highlighting.png') });
 

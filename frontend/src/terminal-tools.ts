@@ -42,6 +42,10 @@ interface TerminalToolsOptions {
   focusTerminal(): void;
   refitTerminal(): void;
   localize(zh: string, en: string): string;
+  /** 命令编辑器只在右侧栏的「命令」标签激活时可见，由外部状态决定。 */
+  isEditorVisible?: () => boolean;
+  /** 编辑器内的关闭按钮需要同步收起右侧栏标签。 */
+  onEditorClose?: () => void;
 }
 
 export interface TerminalToolsController {
@@ -116,12 +120,13 @@ export function createTerminalTools(options: TerminalToolsOptions): TerminalTool
   };
 
   const setEditorOpen = (open: boolean) => {
-    editor.hidden = !open;
-    editorToggle.setAttribute('aria-expanded', String(open));
-    editorToggle.setAttribute('aria-label', open
+    const visible = open && (options.isEditorVisible?.() ?? true);
+    editor.hidden = !visible;
+    editorToggle.setAttribute('aria-expanded', String(visible));
+    editorToggle.setAttribute('aria-label', visible
       ? options.localize('收起命令编辑器', 'Collapse command editor')
       : options.localize('展开命令编辑器', 'Expand command editor'));
-    if (!open) {
+    if (!visible) {
       sendOptions.hidden = true;
       sendMenuButton.setAttribute('aria-expanded', 'false');
     }
@@ -159,6 +164,8 @@ export function createTerminalTools(options: TerminalToolsOptions): TerminalTool
   editorToggle.addEventListener('click', () => setEditorOpen(editor.hidden));
   editorClose.addEventListener('click', () => {
     setEditorOpen(false);
+    // 侧栏图标也要同步取消选中，否则「命令」标签仍显示为打开。
+    options.onEditorClose?.();
     editorToggle.focus();
   });
   textarea.addEventListener('input', updateActions);

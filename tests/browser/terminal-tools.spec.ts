@@ -20,6 +20,9 @@ test('快捷工具栏与命令编辑器通过同一终端输入通道发送', as
   await page.locator('[data-terminal-key="ctrl-c"]').click();
   expect(inputCalls().slice(shortcutInputStart).map((call) => call.data)).toEqual(['\x1b', '\x1b[1;5D', '\x03']);
 
+  // 命令编辑器现在位于右侧栏：先通过图标打开，再验证编辑与发送。
+  await page.locator('#command-editor-toggle').click();
+  await expect(page.locator('#command-editor')).toBeVisible();
   const editor = page.locator('#command-editor-input');
   await editor.fill('cd /opt/edgechat\nnpm ci\nnpm run build');
   await page.locator('#command-editor-send').click();
@@ -37,8 +40,7 @@ test('快捷工具栏与命令编辑器通过同一终端输入通道发送', as
   await page.locator('#command-editor-close').click();
   await expect(page.locator('#command-editor')).toBeHidden();
   await page.locator('#command-editor-toggle').click();
-  await expect(page.locator('#command-editor')).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('terminal-tools-connected.png'), fullPage: true });
+  await expect(page.locator('#command-editor')).toBeVisible();  await page.screenshot({ path: testInfo.outputPath('terminal-tools-connected.png'), fullPage: true });
 });
 
 test('移动端工具栏横向滚动且页面不产生横向溢出', async ({ page }, testInfo) => {

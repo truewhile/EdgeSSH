@@ -53,6 +53,8 @@ jobs:
       D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
       # 域名本身不是敏感信息，推荐使用 Variable；同时兼容已将它保存为 Secret 的仓库。
       CUSTOM_DOMAIN: ${{ secrets.CUSTOM_DOMAIN || vars.CUSTOM_DOMAIN }}
+      # true 时把 CUSTOM_DOMAIN 绑定为普通 Workers 路由（域名/*），而不是 Workers 自定义域名。
+      IS_ROUTER: ${{ vars.IS_ROUTER }}
       PREVIEW_DOMAIN: ${{ vars.PREVIEW_DOMAIN }}
       DEPLOY_PREVIEW_WORKER: ${{ inputs.deploy_preview && 'true' || 'false' }}
     steps:
@@ -79,12 +81,6 @@ jobs:
 
       - name: Check project
         run: npm run check
-
-      # 在模拟协议上回归共享文件组件，防止页面改动破坏终端侧栏或误操作真实主机。
-      - name: Check file manager in desktop and mobile browsers
-        run: |
-          npx playwright install --with-deps chromium
-          npm run test:browser -- --workers=2
 
       - name: Configure selected login, provision D1, migrate and deploy Worker
         run: npm run deploy

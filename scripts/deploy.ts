@@ -81,6 +81,9 @@ async function main(): Promise<void> {
   // 临时配置放在仓库根目录，保持 assets、main、migrations_dir 的相对路径语义。
   await writeFile(new URL(`../${generatedConfig}`, import.meta.url), stringify(config), 'utf8');
   console.log(`部署 Worker ${settings.workerName}，使用 D1 ${database.name}（${database.uuid}）。`);
+  if (settings.customDomain && settings.isRouter) {
+    console.log(`入口 ${settings.customDomain} 绑定为 Workers 路由 ${settings.customDomain}/*。`);
+  }
   await runWrangler(['d1', 'migrations', 'apply', 'DB', '--remote']);
   // Secret 只通过标准输入发送，不写临时文件或命令行参数；首次部署由 Wrangler 创建草稿 Worker。
   if (Object.keys(secrets).length) await runWrangler(['secret', 'bulk'], JSON.stringify(secrets));

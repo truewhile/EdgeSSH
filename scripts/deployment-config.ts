@@ -10,6 +10,7 @@ export interface DeploymentSettings {
   databaseName: string;
   databaseId?: string;
   customDomain?: string;
+  isRouter: boolean;
   previewDomain?: string;
   deployPreview?: boolean;
   authProvider: 'cloudflare' | 'github';
@@ -63,6 +64,11 @@ export function readDeploymentSettings(
   if (customDomain?.toLowerCase().endsWith('.workers.dev')) {
     throw new Error('CUSTOM_DOMAIN 不能填写 workers.dev 地址；使用 Worker 自带域名时请删除或留空该配置。');
   }
+  // 普通 Workers 路由按主机名匹配，必须落在同一账户的 Zone 内，因此没有 CUSTOM_DOMAIN 时无法生成路由。
+  const isRouterValue = env.IS_ROUTER?.trim().toLowerCase() || 'false';
+  if (isRouterValue !== 'true' && isRouterValue !== 'false') throw new Error('IS_ROUTER 只能是 true 或 false。');
+  const isRouter = isRouterValue === 'true';
+  if (isRouter && !customDomain) throw new Error('IS_ROUTER=true 需要同时配置 CUSTOM_DOMAIN，作为路由的主机名。');
   const previewDomain = deployPreview ? env.PREVIEW_DOMAIN?.trim() : undefined;
   if (deployPreview && previewDomain && !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(previewDomain)) {
     throw new Error('PREVIEW_DOMAIN 只能填写完整域名，不能包含协议、路径或通配符。');
@@ -111,9 +117,21 @@ export function readDeploymentSettings(
 
   return {
     accountId, apiToken: env.CLOUDFLARE_API_TOKEN!.trim(), workerName,
-    databaseName, databaseId, customDomain, previewDomain, deployPreview, authProvider, githubClientId, githubAdmin, githubAdminId,
+    databaseName, databaseId, customDomain, isRouter, previewDomain, deployPreview, authProvider, githubClientId, githubAdmin, githubAdminId,
     adminEmail, identityProviderIds, secrets,
   };
+}
+
+/**
+ * 把入口域名转换为 Wrangler 路由配置。默认绑定 Workers 自定义域名（custom_domain），由 Cloudflare
+ * 托管 DNS 与证书；IS_ROUTER=true 时改写为普通 Workers 路由 `域名/*`，用于域名已由其他服务接管、
+ * 只希望把该主机名的全部路径交给 Worker 的场景。两种写法互斥，避免同一主机名叠加两种绑定。
+ * Wrangler 要求路由对象必须带 zone_id、zone_name 或 custom_domain，因此普通路由使用字符串形式，
+ * 由 Wrangler 按主机名推断 Zone，避免猜测可能是多级后缀的区域名。
+ */
+export function createRoutes(domain: string | undefined, isRouter: boolean): (string | TomlTable)[] | undefined {
+  if (!domain) return undefined;
+  return [isRouter ? `${domain}/*` : { pattern: domain, custom_domain: true }];
 }
 
 export function createDeploymentConfig(
@@ -122,6 +140,7 @@ export function createDeploymentConfig(
   database: Database,
   runtime?: { hostname: string; previewOrigin?: string; githubAdminId?: string },
 ): TomlTable {
+  const routes = createRoutes(settings.customDomain, settings.isRouter);
   return {
     ...template,
     account_id: settings.accountId,
@@ -139,7 +158,7 @@ export function createDeploymentConfig(
         ...(runtime?.githubAdminId ? { GH_ADMIN_ID: runtime.githubAdminId } : {}),
       } : {}),
     },
-    ...(settings.customDomain ? { routes: [{ pattern: settings.customDomain, custom_domain: true }] } : {}),
+    ...(routes ? { routes } : {}),
     d1_databases: (template.d1_databases as TomlTable[]).map((binding) => binding.binding === 'DB'
       ? { ...binding, database_name: database.name, database_id: database.uuid }
       : binding),
