@@ -53,6 +53,18 @@
 
 ---
 
+## 内置 AI Agent
+
+EdgeSSH 内置一个可选的 AI Agent 面板，可连接任意 OpenAI Chat Completions 兼容服务（OpenAI、DeepSeek、Moonshot、OpenRouter 或自建网关），用自然语言检查与操作已保存的主机。
+
+- 在 **AI Agent → 模型设置** 填写接口地址、模型和 API Key。Key 由 Worker 使用现有 AES-256-GCM 加密后存入 D1，只用于 Worker 代理模型请求，不会返回浏览器。
+- 勾选允许 Agent 操作的主机；未勾选的主机不会出现在工具结果中。
+- Agent 只能执行非交互式 SSH 命令（现有 `exec` 通道，无 PTY），默认每次执行前需要确认，可切换为自动执行；危险命令黑名单（`rm -rf /`、`mkfs`、`dd` 写盘、关机等）始终拦截。
+- 命令、输出和主机信息会发送到你配置的模型服务。未知或变化的主机指纹不会被自动接受；请先在网页终端确认。
+- 需要部署包含 `migrations/0006_agent.sql` 的版本；`npm run deploy` 会自动迁移，本地 `wrangler dev` 需要先执行 `npx wrangler d1 migrations apply DB --local`。
+
+Agent 不保存 Access 令牌或 SSH 凭据；凭据仍按需从加密主机库读取，命令执行结束后立即释放 SSH 连接。
+
 ## CLI / Agent 调用
 
 本地 Agent 可以通过 CLI 使用现有主机、SSH 和文件功能，使用 Cloudflare Access 浏览器登录并复用令牌。需要先部署本次代码并安装 Node.js 22.12+ 与 cloudflared。
