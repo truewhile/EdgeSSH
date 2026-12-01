@@ -18,6 +18,10 @@ import { resetTerminalForConnection } from './terminal-session';
 import { installTerminalClipboard } from './terminal-clipboard';
 import { attachTerminalHighlights } from './terminal-highlights';
 import { createTerminalTools, type TerminalToolsController } from './terminal-tools';
+import { CommandHistoryStore } from './command-history';
+import { CommandHistoryPanel } from './command-history-panel';
+import { createTerminalAutocomplete, type TerminalAutocompleteController } from './terminal-autocomplete';
+import { cwdFromOsc7, DirectoryCache } from './terminal-directory';
 import { WebSocketReconnectManager } from './ws-reconnect';
 import type { ReconnectLogEntry } from './ws-reconnect';
 import './style.css';
@@ -316,6 +320,9 @@ const ui = {
   eventLog: element<HTMLElement>('event-log'),
   commandEditorTab: element<HTMLButtonElement>('command-editor-toggle'),
   commandEditor: element<HTMLElement>('command-editor'),
+  commandHistoryTab: element<HTMLButtonElement>('command-history-tab'),
+  commandHistoryPanel: element<HTMLElement>('command-history-panel'),
+  autocompleteToggle: element<HTMLButtonElement>('terminal-autocomplete'),
   snippetToggle: element<HTMLButtonElement>('snippet-toggle'),
   sideSnippets: element<HTMLElement>('side-snippets'),
   sideResizer: element<HTMLElement>('side-resizer'),
@@ -387,6 +394,8 @@ function applyLanguage(language: Language, persist = false): void {
   if (fileTree) fileTree.setLanguage();
   if (processManager) processManager.setLanguage();
   terminalTools?.refreshLanguage();
+  terminalAutocomplete?.refreshLanguage();
+  commandHistoryPanel?.setLanguage();
 
   if (persist) {
     try { localStorage.setItem(LANGUAGE_STORAGE_KEY, language); } catch { /* Language still applies for this page. */ }
@@ -433,6 +442,16 @@ let fileManager: FileManager;
 let fileTree: FileTree;
 let processManager: ProcessManager;
 let terminalTools: TerminalToolsController | undefined;
+let terminalAutocomplete: TerminalAutocompleteController | undefined;
+let commandHistoryPanel: CommandHistoryPanel | undefined;
+const commandHistory = new CommandHistoryStore();
+/** 目录预读走 SFTP 的独立 tree- 请求，不会打断右侧文件面板的浏览位置。 */
+const terminalDirectories = new DirectoryCache({
+  list: async (path) => {
+    const { entries } = await fileManager.fetchDirectoryEntries(path);
+    return entries.map((entry) => ({ name: entry.name, type: entry.type }));
+  },
+});
 let sshReconnectManager: WebSocketReconnectManager | null = null;
 let reconnectParams: {
   host: string; port: number; username: string; authMethod: string;
@@ -684,6 +703,8 @@ terminal.open(ui.terminalElement);
 installTerminalClipboard(terminal, {
   localize: bilingual,
   notify: (message, error) => toast(message, error ? 'error' : 'info'),
+  // 断开或尚未连接时没有远端可写入，避免粘贴静默失败。
+  canPaste: () => connectionState === 'connected',
 });
 const setTerminalHighlightScheme = attachTerminalHighlights(terminal, ui.terminalHighlight);
 terminalTools = createTerminalTools({
@@ -691,6 +712,7 @@ terminalTools = createTerminalTools({
   focusTerminal: () => terminal.focus(),
   refitTerminal: () => fitTerminal(true),
   localize: bilingual,
+  onCommandSent: (command) => terminalAutocomplete?.recordCommand(command),
   isEditorVisible: () => activeWorkspaceTab === 'command',
   onEditorClose: () => { if (activeWorkspaceTab === 'command') setWorkspaceTab(null); },
 });
@@ -709,6 +731,53 @@ fileTree = new FileTree({
   initialRoot: '/',
 });
 fileManager.onCwdChange((cwd) => fileTree.setCwd(cwd));
+terminalAutocomplete = createTerminalAutocomplete({
+  terminal,
+  send: sendTerminalData,
+  isConnected: () => connectionState === 'connected',
+  getLanguage: () => currentLanguage,
+  getHostKey: () => currentTargetKey,
+  history: commandHistory,
+  directories: terminalDirectories,
+  getHome: () => fileManager.homeDirectory(),
+  getSnippets: () => snippets?.list() ?? [],
+});
+// 远端 Shell 自己发出 OSC 7 时，它比提示符文本和 cd 推断都更权威。
+terminal.parser.registerOscHandler(7, (data) => {
+  const path = cwdFromOsc7(data);
+  if (path) terminalAutocomplete?.setCwd(path);
+  return true;
+});
+fileManager.onHomeChange((home) => terminalAutocomplete?.setHome(home));
+const syncAutocompleteToggle = () => {
+  ui.autocompleteToggle.setAttribute('aria-pressed', String(terminalAutocomplete?.isEnabled() ?? false));
+};
+ui.autocompleteToggle.addEventListener('click', () => {
+  if (!terminalAutocomplete) return;
+  terminalAutocomplete.setEnabled(!terminalAutocomplete.isEnabled());
+  syncAutocompleteToggle();
+});
+syncAutocompleteToggle();
+commandHistoryPanel = new CommandHistoryPanel({
+  container: ui.commandHistoryPanel,
+  history: commandHistory,
+  getHostKey: () => currentTargetKey,
+  localize: bilingual,
+  isPredictionEnabled: () => terminalAutocomplete?.isEnabled() ?? false,
+  setPredictionEnabled: (enabled) => {
+    terminalAutocomplete?.setEnabled(enabled);
+    syncAutocompleteToggle();
+  },
+  onUse: (command, execute) => {
+    if (connectionState !== 'connected') {
+      toast(bilingual('请先连接主机再使用命令记录。', 'Connect a host before using command history.'), 'error');
+      return;
+    }
+    terminal.focus();
+    if (execute) terminalAutocomplete?.recordCommand(command);
+    sendTerminalData(execute ? `${command}\r` : command);
+  },
+});
 processManager = new ProcessManager({
   elements: collectProcessManagerElements(),
   getLanguage: () => currentLanguage,
@@ -1263,6 +1332,7 @@ function updateConnectionStatus(message: LocalizedMessage): void {
 function setState(state: ConnectionState, label?: string): void {
   connectionState = state;
   ui.fullscreenFiles.disabled = state !== 'connected';
+  terminalAutocomplete?.setConnected(state === 'connected');
   const hostId = profiles.find((profile) => passwordContext(profile) === currentTargetKey)?.id ?? null;
   filePage?.setConnection(state, hostId ?? undefined, currentTargetLabel);
   // 文件管理按主机 id 记住最后访问的目录；临时连接（无 id）不记录。
@@ -1279,6 +1349,12 @@ function setState(state: ConnectionState, label?: string): void {
   ui.liveOrb.title = stateLabel;
   renderConnectControl();
   terminalTools?.setConnected(state === 'connected');
+}
+
+/** 断开 / 失败时清掉预判会话状态，避免把上一台主机的目录和历史串到下一台。 */
+function resetTerminalAssist(): void {
+  terminalAutocomplete?.resetSession();
+  terminalDirectories.clear();
 }
 
 function event(message: string, category = 'session', error = false, alternate?: string): void {
@@ -1421,7 +1497,7 @@ function sendHostKeyDecision(accept: boolean): void {
     : bilingual('主机密钥已拒绝。', 'Host key rejected.'), 'host-key', !accept);
 }
 
-type WorkspaceTab = 'files' | 'processes' | 'log' | 'command' | 'snippets';
+type WorkspaceTab = 'files' | 'processes' | 'history' | 'log' | 'command' | 'snippets';
 let activeWorkspaceTab: WorkspaceTab | null = null;
 
 const SIDE_WIDTH_STORAGE_KEY = 'workers-webssh.side-width';
@@ -1433,6 +1509,7 @@ function sideTabButtons(): Record<WorkspaceTab, HTMLButtonElement> {
   return {
     files: ui.fileManagerTab,
     processes: ui.processManagerTab,
+    history: ui.commandHistoryTab,
     log: ui.eventToggle,
     command: ui.commandEditorTab,
     snippets: ui.snippetToggle,
@@ -1443,6 +1520,7 @@ function sideTabPanels(): Record<WorkspaceTab, HTMLElement> {
   return {
     files: ui.fileManagerPanel,
     processes: ui.processManagerPanel,
+    history: ui.commandHistoryPanel,
     log: ui.eventLog,
     command: ui.commandEditor,
     snippets: ui.sideSnippets,
@@ -1565,6 +1643,7 @@ function setWorkspaceTab(tab: WorkspaceTab | null, focus = false, rovingTab = ta
     snippetPanel.style.display = host ? '' : 'none';
   }
   if (tab !== null) applySideWidth();
+  commandHistoryPanel?.setVisible(tab === 'history');
   if (tab === 'log') requestAnimationFrame(() => { ui.eventLog.scrollTop = ui.eventLog.scrollHeight; });
   if (focus) buttons[rovingTab].focus();
   requestAnimationFrame(() => fitTerminal(true));
@@ -1577,7 +1656,7 @@ function toggleWorkspaceTab(tab: WorkspaceTab): void {
 function handleWorkspaceTabKey(event: KeyboardEvent): void {
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
-  const tabs: WorkspaceTab[] = ['files', 'processes', 'log', 'command', 'snippets'];
+  const tabs: WorkspaceTab[] = ['files', 'processes', 'history', 'log', 'command', 'snippets'];
   const buttons = sideTabButtons();
   const current = tabs.findIndex((tab) => buttons[tab] === event.currentTarget);
   const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
@@ -1783,6 +1862,7 @@ function failActiveConnection(activeSocket: WebSocket | null, closeReason: strin
   currentRememberedFingerprint = '';
   stopTimers();
   fileManager.reset();
+  resetTerminalAssist();
   fileTree?.setReady(false);
   processManager.reset();
   resetNetworkMetric();
@@ -1839,6 +1919,7 @@ function createSshReconnectFactory(): (attempt: number) => Promise<WebSocket> {
       }
       // Reset terminal for the new session.
       resetTerminalForConnection(terminal);
+      resetTerminalAssist();
       fitTerminal(true);
 
       const config: ConnectionConfig = {
@@ -1951,6 +2032,7 @@ async function connect(): Promise<void> {
   authorizationAbort = abortController;
   ui.terminalEmpty.hidden = true;
   resetTerminalForConnection(terminal);
+  resetTerminalAssist();
   fitTerminal(false);
 
   const host = normalizeHost(ui.host.value);
@@ -2137,6 +2219,7 @@ async function disconnect(reason = bilingual('已由用户断开连接', 'Discon
   reconnectParams = null;
   stopTimers();
   fileManager.reset();
+  resetTerminalAssist();
   fileTree?.setReady(false);
   processManager.reset();
   resetNetworkMetric();
@@ -2399,12 +2482,14 @@ document.addEventListener('fullscreenchange', () => {
 });
 ui.fileManagerTab.addEventListener('click', () => toggleWorkspaceTab('files'));
 ui.processManagerTab.addEventListener('click', () => toggleWorkspaceTab('processes'));
+ui.commandHistoryTab.addEventListener('click', () => toggleWorkspaceTab('history'));
 ui.eventToggle.addEventListener('click', () => toggleWorkspaceTab('log'));
 ui.commandEditorTab.addEventListener('click', () => toggleWorkspaceTab('command'));
 ui.snippetToggle.addEventListener('click', () => toggleWorkspaceTab('snippets'));
 installSideResizer();
 ui.fileManagerTab.addEventListener('keydown', handleWorkspaceTabKey);
 ui.processManagerTab.addEventListener('keydown', handleWorkspaceTabKey);
+ui.commandHistoryTab.addEventListener('keydown', handleWorkspaceTabKey);
 ui.eventToggle.addEventListener('keydown', handleWorkspaceTabKey);
 ui.languageToggle.addEventListener('click', () => {
   applyLanguage(currentLanguage === 'zh-CN' ? 'en' : 'zh-CN', true);

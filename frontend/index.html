@@ -326,6 +326,13 @@
                     </svg>
                     <span class="button-label" data-i18n-zh="高亮" data-i18n-en="Highlight">高亮</span>
                   </button>
+                  <button id="terminal-autocomplete" class="toolbar-button" type="button" aria-pressed="true" aria-label="命令预判" title="命令预判：根据历史、常用命令与当前目录在光标处提示补全" data-i18n-aria-label-zh="命令预判" data-i18n-aria-label-en="Command prediction" data-i18n-title-zh="命令预判：根据历史、常用命令与当前目录在光标处提示补全" data-i18n-title-en="Command prediction: suggest completions from history, common commands, and the current directory">
+                    <svg class="toolbar-button-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m12 3 1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" />
+                      <path d="M18 15.5 18.9 18l2.5.9-2.5.9L18 22.3l-.9-2.5-2.5-.9 2.5-.9z" />
+                    </svg>
+                    <span class="button-label" data-i18n-zh="补全" data-i18n-en="Suggest">补全</span>
+                  </button>
                   <button id="clear-terminal" class="toolbar-button" type="button" aria-label="清屏" data-i18n-aria-label-zh="清屏" data-i18n-aria-label-en="Clear">
                     <svg class="toolbar-button-icon" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M3 6h18" />
@@ -419,6 +426,22 @@
                   data-i18n-title-zh="进程管理"
                   data-i18n-title-en="Processes"
                 ><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 2.5 2.5L7 14M12.5 14H17" /></svg></button>
+                <button
+                  id="command-history-tab"
+                  class="rail-tab"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="command-history-panel"
+                  aria-expanded="false"
+                  tabindex="-1"
+                  aria-label="命令记录"
+                  title="命令记录"
+                  data-i18n-aria-label-zh="命令记录"
+                  data-i18n-aria-label-en="Command history"
+                  data-i18n-title-zh="命令记录"
+                  data-i18n-title-en="Command history"
+                ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1" /><path d="M3.5 4.5V9H8" /><path d="M12 7.5V12l3 2" /></svg></button>
                 <button
                   id="event-toggle"
                   class="rail-tab"
@@ -572,6 +595,7 @@
                   <span><span data-i18n-zh="最后更新" data-i18n-en="Last update">最后更新</span> <strong id="process-updated">--</strong></span>
                 </div>
               </section>
+              <section id="command-history-panel" class="side-panel command-history-panel" role="tabpanel" aria-labelledby="command-history-tab" tabindex="0" hidden></section>
               <div id="event-log" class="side-panel event-log" role="tabpanel" aria-labelledby="event-toggle" tabindex="0" hidden aria-live="polite"></div>
               <section id="command-editor" class="side-panel command-editor" role="tabpanel" aria-labelledby="command-editor-title" hidden>
                 <header class="command-editor-header">

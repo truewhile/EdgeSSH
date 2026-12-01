@@ -12,7 +12,7 @@ const entry = (name: string, type = 'file', size = 12) => ({
 });
 
 // 只在测试浏览器内模拟 API/协议，不访问真实主机、不增加生产认证绕过。
-export async function fileFixture(page: Page, options: { firstSeen?: boolean; credentialError?: boolean; noHosts?: boolean; holdUpload?: boolean; omitUploadMtime?: boolean; saveError?: boolean; readError?: boolean; uploadWindow?: number; holdUploadAcks?: boolean; discardUploadBody?: boolean } = {}) {
+export async function fileFixture(page: Page, options: { firstSeen?: boolean; credentialError?: boolean; noHosts?: boolean; holdUpload?: boolean; omitUploadMtime?: boolean; saveError?: boolean; readError?: boolean; uploadWindow?: number; holdUploadAcks?: boolean; discardUploadBody?: boolean; shell?: boolean } = {}) {
   const hosts = options.noHosts ? [] : [host('alpha', 'Tokyo production', '192.0.2.10'), host('beta', 'Singapore backup', '192.0.2.20')];
   const directories = new Map([
     ['/', [entry('root', 'directory')]],
@@ -45,9 +45,16 @@ export async function fileFixture(page: Page, options: { firstSeen?: boolean; cr
   });
   await page.routeWebSocket('**/api/ssh?*', (ws) => {
     sshSockets.push(ws);
+    // shell:true 时模拟一个最小可用的 POSIX Shell：回显按键、输出提示符。
+    // 命令预判依赖提示符行，纯静默的 mock 终端无法覆盖这条链路。
+    const shellPrompt = 'root@mock:/root# ';
+    let shellBuffer = '';
+    const writeTerminal = (text: string) => ws.send(Buffer.from(text, 'utf8'));
+    const prompt = () => { if (options.shell) writeTerminal(shellPrompt); };
     const ready = () => {
       ws.send(JSON.stringify({ type: 'ready' }));
       ws.send(JSON.stringify({ type: 'sftp_attach', url: '/api/sftp?session=test&token=test' }));
+      prompt();
     };
     ws.onMessage((raw) => {
       if (typeof raw !== 'string') { calls.push({ type: 'terminal-input', data: raw.toString() }); return; }
@@ -60,6 +67,21 @@ export async function fileFixture(page: Page, options: { firstSeen?: boolean; cr
         } else ready();
       }
       if (message.type === 'host_key_decision' && message.accept) ready();
+      if (options.shell && message.type === 'input' && typeof message.data === 'string') {
+        const data = message.data as string;
+        if (data === '\r') {
+          writeTerminal('\r\n');
+          if (shellBuffer.trim() === 'pwd') writeTerminal('/root\r\n');
+          shellBuffer = '';
+          prompt();
+        } else if (data === '\x7f') {
+          shellBuffer = shellBuffer.slice(0, -1);
+          writeTerminal('\b \b');
+        } else if (!data.startsWith('\x1b')) {
+          shellBuffer += data;
+          writeTerminal(data);
+        }
+      }
     });
   });
   await page.routeWebSocket('**/api/sftp?*', (ws) => {

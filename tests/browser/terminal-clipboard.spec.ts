@@ -3,12 +3,16 @@ import { connectFiles, fileFixture } from './file-fixture';
 
 async function terminalFixture(page: Page) {
   await page.addInitScript(() => {
-    const state = { writes: [] as string[], deny: false, fallback: true, legacy: [] as string[] };
+    const state = { writes: [] as string[], deny: false, fallback: true, legacy: [] as string[], read: '', readError: false };
     (window as any).__clipboardTest = state;
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
       writeText: async (text: string) => {
         if (state.deny) throw new DOMException('denied', 'NotAllowedError');
         state.writes.push(text);
+      },
+      readText: async () => {
+        if (state.readError) throw new DOMException('denied', 'NotAllowedError');
+        return state.read;
       },
     } });
     document.execCommand = (command: string) => {
@@ -67,6 +71,63 @@ test('鼠标拖选文本后右键一次即可复制', async ({ page }) => {
   await expect(page.getByRole('menuitem', { name: '复制', exact: true })).toBeEnabled();
   await page.getByRole('menuitem', { name: '复制', exact: true }).click();
   expect((await clipboard(page)).writes.at(-1)).toMatch(/^clipboard/);
+});
+
+const inputData = (fixture: Awaited<ReturnType<typeof terminalFixture>>) =>
+  fixture.calls.filter((call) => call.type === 'input').map((call) => call.data as string);
+
+async function pasteFromMenu(page: Page) {
+  await page.locator('.xterm-screen').click({ button: 'right', position: { x: 30, y: 12 } });
+  await page.getByRole('menuitem', { name: '粘贴', exact: true }).click();
+}
+
+test('右键菜单粘贴把剪贴板文本写入远端', async ({ page }) => {
+  const fixture = await terminalFixture(page);
+  await page.evaluate(() => { (window as any).__clipboardTest.read = 'echo pasted\nls -la'; });
+  await pasteFromMenu(page);
+  // xterm 统一把换行转换成 CR，未开启括号粘贴时不额外包裹。
+  await expect.poll(() => inputData(fixture).join('')).toBe('echo pasted\rls -la');
+});
+
+test('远端开启括号粘贴时菜单粘贴自动包裹 200~/201~', async ({ page }) => {
+  const fixture = await terminalFixture(page);
+  fixture.sshSockets[0].send(Buffer.from('\x1b[?2004hbracketed-paste-on\r\n'));
+  await expect(page.locator('.xterm-rows')).toContainText('bracketed-paste-on');
+  await page.evaluate(() => { (window as any).__clipboardTest.read = 'echo bracketed'; });
+  await pasteFromMenu(page);
+  await expect.poll(() => inputData(fixture).join('')).toBe('\x1b[200~echo bracketed\x1b[201~');
+});
+
+test('剪贴板为空时不写入远端，读取被拒绝时提示失败', async ({ page }) => {
+  const fixture = await terminalFixture(page);
+  await pasteFromMenu(page);
+  expect(inputData(fixture)).toEqual([]);
+  await page.evaluate(() => { (window as any).__clipboardTest.readError = true; });
+  await pasteFromMenu(page);
+  await expect(page.getByText('粘贴失败，请允许浏览器读取剪贴板，或按 Ctrl+Shift+V 粘贴。', { exact: true })).toBeVisible();
+  expect(inputData(fixture)).toEqual([]);
+});
+
+test('菜单方向键在可用项之间循环，跳过禁用的复制', async ({ page }) => {
+  await terminalFixture(page);
+  await page.locator('.xterm-screen').click({ button: 'right', position: { x: 30, y: 12 } });
+  const copyItem = page.getByRole('menuitem', { name: '复制', exact: true });
+  const pasteItem = page.getByRole('menuitem', { name: '粘贴', exact: true });
+  const selectAllItem = page.getByRole('menuitem', { name: '全选', exact: true });
+  await expect(copyItem).toBeDisabled();
+  await expect(pasteItem).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(selectAllItem).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(pasteItem).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(selectAllItem).toBeFocused();
+  // 有选区时“复制”恢复可用并成为菜单默认焦点。
+  await page.keyboard.press('Escape');
+  await selectAll(page);
+  await page.locator('.xterm-screen').click({ button: 'right', position: { x: 30, y: 12 } });
+  await expect(copyItem).toBeEnabled();
+  await expect(copyItem).toBeFocused();
 });
 
 test('Ctrl+C/Ctrl+Insert 复制选区，无选区 Ctrl+C 保留中断', async ({ page }) => {

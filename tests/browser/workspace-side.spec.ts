@@ -9,7 +9,7 @@ async function workspace(page: Page) {
   await expect(page.locator('body')).toHaveAttribute('data-view', 'workspace');
 }
 
-const railIds = ['file-manager-tab', 'process-manager-tab', 'event-toggle', 'command-editor-toggle', 'snippet-toggle'];
+const railIds = ['file-manager-tab', 'process-manager-tab', 'command-history-tab', 'event-toggle', 'command-editor-toggle', 'snippet-toggle'];
 
 test('右侧栏只显示图标，点击后向左弹出对应面板', async ({ page }, testInfo) => {
   const errors: string[] = [];
@@ -32,6 +32,7 @@ test('右侧栏只显示图标，点击后向左弹出对应面板', async ({ pa
 
   const expected: Record<string, string> = {
     'process-manager-tab': 'process-manager-panel',
+    'command-history-tab': 'command-history-panel',
     'event-toggle': 'event-log',
     'command-editor-toggle': 'command-editor',
   };

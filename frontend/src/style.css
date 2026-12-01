@@ -3488,3 +3488,10 @@ button:disabled {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* 窄屏工具栏没有空间再放一个按钮；命令预判开关改到「命令记录」侧栏里。 */
+@media (max-width: 760px) {
+  #terminal-autocomplete {
+    display: none;
+  }
+}

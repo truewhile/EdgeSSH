@@ -1,0 +1,137 @@
+import { test, expect } from '@playwright/test';
+import { connectFiles, fileFixture } from './file-fixture';
+
+test('命令预判：目录预读后给出路径候选，右方向键接受', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  const fixture = await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('#terminal-tools')).toBeVisible();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+
+  // SFTP 就绪后应预读登录目录，用户还没打开文件面板也一样。
+  await expect.poll(() => fixture.calls.some((call) => call.type === 'sftp_list' && call.path === '/root')).toBe(true);
+
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('cat /root/RE');
+  const ghost = page.locator('.terminal-autocomplete-ghost');
+  await expect(ghost).toBeVisible();
+  await expect(ghost).toHaveText('ADME.md');
+
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => fixture.calls
+    .filter((call) => call.type === 'input')
+    .map((call) => call.data)
+    .join('')).toContain('cat /root/README.md');
+});
+
+test('目录预读：cd 进入新目录后自动预读该目录', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  const fixture = await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('cd /root/de');
+  await expect(page.locator('.terminal-autocomplete-ghost')).toHaveText('ploy/');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+
+  await expect.poll(() => fixture.calls.some((call) => call.type === 'sftp_list' && call.path === '/root/deploy')).toBe(true);
+});
+
+test('命令记录：回车后写入历史，侧栏可搜索、填入和执行', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  const fixture = await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('pwd');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('ls -lah');
+  await page.keyboard.press('Enter');
+
+  await page.locator('#command-history-tab').click();
+  const panel = page.locator('#command-history-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('.command-history-row')).toHaveCount(2);
+  await expect(panel.locator('.command-history-command').first()).toHaveText('ls -lah');
+
+  // 搜索只保留匹配项。
+  await panel.locator('.command-history-search-input').fill('pwd');
+  await expect(panel.locator('.command-history-row')).toHaveCount(1);
+  await expect(panel.locator('.command-history-command').first()).toHaveText('pwd');
+
+  // 填入：只发送命令，不回车。
+  await panel.locator('[data-action="insert"]').first().click();
+  await expect.poll(() => fixture.calls.at(-1)).toMatchObject({ type: 'input', data: 'pwd' });
+
+  // 执行：命令后跟回车。
+  await panel.locator('[data-action="run"]').first().click();
+  await expect.poll(() => fixture.calls.at(-1)).toMatchObject({ type: 'input', data: 'pwd\r' });
+
+  // 单条删除。
+  await panel.locator('[data-action="remove"]').first().click();
+  await expect(panel.locator('.command-history-row')).toHaveCount(0);
+});
+
+test('命令预判开关会立即收起提示并可再次开启', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+
+  const toggle = page.locator('#terminal-autocomplete');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('cat /root/RE');
+  await expect(page.locator('.terminal-autocomplete-ghost')).toBeVisible();
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.terminal-autocomplete-ghost')).toBeHidden();
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('A');
+  await expect(page.locator('.terminal-autocomplete-ghost')).toBeVisible();
+});
+
+test('命令编辑器发送的命令也会写入命令记录', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+
+  await page.locator('#command-editor-toggle').click();
+  await page.locator('#command-editor-input').fill('uname -a\ndf -h');
+  await page.locator('#command-editor-send').click();
+
+  await page.locator('#command-history-tab').click();
+  const panel = page.locator('#command-history-panel');
+  await expect(panel.locator('.command-history-row')).toHaveCount(2);
+  await expect(panel).toContainText('uname -a');
+  await expect(panel).toContainText('df -h');
+});
+
+test('窄屏通过命令记录侧栏切换命令预判', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', '只在窄屏验证工具栏按钮被隐藏后的入口');
+  await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('#terminal-autocomplete')).toBeHidden();
+
+  await page.locator('#command-history-tab').click();
+  const prediction = page.locator('#command-history-panel .command-history-scope').filter({ hasText: '命令预判' }).locator('input');
+  await expect(prediction).toBeChecked();
+  await prediction.uncheck();
+  expect(await page.evaluate(() => localStorage.getItem('workers-webssh.terminal-autocomplete'))).toBe('off');
+  await prediction.check();
+  expect(await page.evaluate(() => localStorage.getItem('workers-webssh.terminal-autocomplete'))).toBe('on');
+});

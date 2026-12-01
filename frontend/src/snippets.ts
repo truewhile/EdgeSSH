@@ -40,6 +40,11 @@ export class Snippets {
     this.page.querySelector<HTMLElement>('h1')!.focus();
   }
 
+  /** 命令预判的片段候选；只返回名称和命令，避免暴露其它字段。 */
+  list(): Array<{ name: string; command: string }> {
+    return this.store.items.map(({ name, command }) => ({ name, command }));
+  }
+
   hide(): void { this.page.hidden = true; }
   load(): void { void this.store.load(true); }
   clear(): void { this.store.clear(); }

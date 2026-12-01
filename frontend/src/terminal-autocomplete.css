@@ -1,0 +1,92 @@
+.terminal-autocomplete-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.terminal-autocomplete-ghost {
+  position: absolute;
+  white-space: pre;
+  pointer-events: none;
+  color: var(--term-muted);
+  opacity: 0.55;
+  user-select: none;
+}
+
+.terminal-autocomplete-popup {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  pointer-events: auto;
+  border: 1px solid var(--term-control-border);
+  border-radius: 8px;
+  background: var(--term-menu);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  z-index: 6;
+}
+
+.terminal-autocomplete-popup::-webkit-scrollbar {
+  width: 8px;
+}
+
+.terminal-autocomplete-popup::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  background: var(--term-scrollbar);
+}
+
+.terminal-autocomplete-item {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--term-control-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.terminal-autocomplete-item:hover,
+.terminal-autocomplete-item.is-selected {
+  background: var(--term-hover);
+}
+
+.terminal-autocomplete-item.is-selected {
+  outline: 1px solid var(--term-focus);
+  outline-offset: -1px;
+}
+
+.terminal-autocomplete-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+}
+
+.terminal-autocomplete-item-meta {
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--term-muted);
+  font-size: 11px;
+}
+
+[data-theme='light'] .terminal-autocomplete-popup {
+  box-shadow: 0 18px 40px rgba(24, 40, 48, 0.18);
+}

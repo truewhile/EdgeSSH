@@ -42,6 +42,8 @@ interface TerminalToolsOptions {
   focusTerminal(): void;
   refitTerminal(): void;
   localize(zh: string, en: string): string;
+  /** 命令编辑器实际发送命令时回调，用于记录到命令历史。 */
+  onCommandSent?: (command: string) => void;
   /** 命令编辑器只在右侧栏的「命令」标签激活时可见，由外部状态决定。 */
   isEditorVisible?: () => boolean;
   /** 编辑器内的关闭按钮需要同步收起右侧栏标签。 */
@@ -139,6 +141,10 @@ export function createTerminalTools(options: TerminalToolsOptions): TerminalTool
     resetModifiers();
     options.send(payload);
     options.focusTerminal();
+    for (const line of value.replace(/\r\n?/g, '\n').split('\n')) {
+      const command = line.trim();
+      if (command) options.onCommandSent?.(command);
+    }
   };
 
   const setSendMenuOpen = (open: boolean) => {

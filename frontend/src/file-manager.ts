@@ -249,6 +249,7 @@ export class FileManager {
   private ready = false;
   private cwd = '/';
   private homePath = '/';
+  private readonly homeListeners = new Set<(home: string) => void>();
   private history = ['/'];
   private historyIndex = 0;
   private entries: SFTPEntry[] = [];
@@ -436,6 +437,7 @@ export class FileManager {
   destroy(): void {
     this.reset();
     this.cwdListeners.clear();
+    this.homeListeners.clear();
     this.bindings.abort();
   }
 
@@ -554,6 +556,17 @@ export class FileManager {
   onCwdChange(listener: CwdChangeListener): () => void {
     this.cwdListeners.add(listener);
     return () => { this.cwdListeners.delete(listener); };
+  }
+
+  /** SFTP 登录目录；终端命令预判把它当作尚未 cd 时的当前目录。 */
+  homeDirectory(): string | null {
+    return this.ready ? this.homePath : null;
+  }
+
+  /** SFTP 就绪后可用；用于目录预读的初始根目录。 */
+  onHomeChange(listener: (home: string) => void): () => void {
+    this.homeListeners.add(listener);
+    return () => { this.homeListeners.delete(listener); };
   }
 
   async upload(file: File, destination?: string): Promise<void> {
@@ -1178,6 +1191,7 @@ export class FileManager {
     this.cwd = cwd;
     this.emitCwdChange(cwd);
     this.homePath = cwd;
+    for (const listener of [...this.homeListeners]) listener(cwd);
     this.history = [cwd];
     this.historyIndex = 0;
     this.elements.path.value = cwd;
