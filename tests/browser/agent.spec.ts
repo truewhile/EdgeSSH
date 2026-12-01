@@ -55,6 +55,8 @@ async function fixture(page: Page) {
         ].join('\n');
       return route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body });
     }
+    if (path === '/api/snippets') return route.fulfill({ json: { snippets: [] } });
+    if (path === '/api/keychain') return route.fulfill({ json: { keys: [] } });
     return route.fulfill({ json: {} });
   });
   await page.routeWebSocket('**/api/ssh?*', (ws) => {
@@ -72,15 +74,23 @@ async function fixture(page: Page) {
   return { chatCalls, connections };
 }
 
-test('AI Agent 页面可配置模型、确认命令并通过 exec 通道执行', async ({ page }) => {
-  const state = await fixture(page);
-  await page.locator('#rail-agent').click();
-  await expect(page.locator('body')).toHaveAttribute('data-view', 'agent');
-  await expect(page.locator('#rail-agent')).toHaveAttribute('aria-current', 'page');
-  await expect(page.locator('#agent-heading')).toBeFocused();
+async function openWorkspaceAgent(page: Page) {
+  await page.locator('#quick-connect').click();
+  await expect(page.locator('body')).toHaveAttribute('data-view', 'workspace');
+  // 快速连接会顺带打开连接面板，遮罩会覆盖右侧工具栏；先按 Esc 收起。
+  if (await page.locator('#panel-scrim').isVisible()) await page.keyboard.press('Escape');
+  await expect(page.locator('#panel-scrim')).toBeHidden();
+  await page.locator('#agent-toggle').click();
+  await expect(page.locator('#agent-panel')).toBeVisible();
+  await expect(page.locator('#agent-toggle')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.agent-page [data-state]')).toContainText('test-model');
+}
 
-  await page.locator('.agent-host-row input[type="checkbox"]').check();
+test('工作区右侧 AI 面板可配置模型、确认命令并通过 exec 通道执行', async ({ page }) => {
+  const state = await fixture(page);
+  await openWorkspaceAgent(page);
+
+  await expect(page.locator('.agent-page [data-host-select]')).toHaveValue('alpha');
   await page.locator('.agent-page [data-input]').fill('检查这台机器的磁盘使用率。');
   await page.locator('.agent-page [data-send]').click();
 
@@ -102,10 +112,10 @@ test('AI Agent 页面可配置模型、确认命令并通过 exec 通道执行',
   expect(state.chatCalls[1].messages.at(-1)?.content).toContain('/dev/sda1');
 });
 
-test('AI Agent 设置对话框只显示 Key 已保存状态，不回传明文', async ({ page }) => {
+test('AI 设置对话框只显示 Key 已保存状态，不回传明文', async ({ page }) => {
   await fixture(page);
-  await page.locator('#rail-agent').click();
-  await page.locator('[data-settings]').click();
+  await openWorkspaceAgent(page);
+  await page.locator('.agent-page [data-settings]').click();
   const dialog = page.locator('.agent-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('input[name="baseUrl"]')).toHaveValue('https://api.example.com/v1');
@@ -113,4 +123,10 @@ test('AI Agent 设置对话框只显示 Key 已保存状态，不回传明文', 
   await expect(dialog.locator('input[name="apiKey"]')).toHaveValue('');
   await expect(dialog.locator('input[name="apiKey"]')).toHaveAttribute('placeholder', '已保存；留空保持不变');
   await expect(dialog.locator('input[name="apiKey"]')).toHaveAttribute('type', 'password');
+});
+
+test('首页不再提供 AI Agent 入口', async ({ page }) => {
+  await fixture(page);
+  await expect(page.locator('#rail-agent')).toHaveCount(0);
+  await expect(page.locator('.agent-page')).toBeHidden();
 });

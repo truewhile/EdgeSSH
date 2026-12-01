@@ -3,10 +3,9 @@ import type { HostGlobe } from './globe';
 import type { FilePage } from './file-page';
 import type { Snippets } from './snippets';
 import { ForwardPage } from './forward-page';
-import { createElement, KeyRound, Bot, Sparkles } from 'lucide';
+import { createElement, KeyRound, Bot } from 'lucide';
 import { Keychain, fillKeychainSelect } from './keychain';
 import { AgentCliPage } from './agent-cli-page';
-import { AgentPage } from './agent-page';
 import { countryFlag } from './flags';
 import { systemIcon } from './os-icons';
 import { testConnection } from './connection-test';
@@ -50,7 +49,6 @@ export class Dashboard {
   private readonly form: HTMLFormElement;
   private readonly forwarding = new ForwardPage();
   private readonly agentCli = new AgentCliPage();
-  private readonly agent = new AgentPage();
 
   constructor(private readonly actions: DashboardActions) {
     this.root.id = 'dashboard';
@@ -68,7 +66,6 @@ export class Dashboard {
           <button class="rail-item" id="rail-snippets">${icon('snippets')}<span>代码片段</span></button>
           <button class="rail-item" id="rail-keychain"><span>密钥链</span></button>
           <button class="rail-item" id="rail-forward">${icon('forward')}<span>端口转发</span></button>
-          <button class="rail-item" id="rail-agent"><span>AI Agent</span></button>
           <button class="rail-item" id="rail-agent-cli"><span>Agent CLI</span></button>
           <button class="rail-item" id="quick-connect">${icon('terminal')}<span>快速连接</span></button>
           <span class="rail-security" title="管理员身份认证">${icon('shield')}<span id="auth-provider-label">身份<br>保护</span></span>
@@ -130,10 +127,8 @@ export class Dashboard {
     this.get('.home-layout').append(this.forwarding.root);
     this.get('.home-layout').append(this.actions.keychain.root);
     this.get('.home-layout').append(this.agentCli.root);
-    this.get('.home-layout').append(this.agent.root);
     this.get('#rail-keychain').prepend(createElement(KeyRound));
     this.get('#rail-agent-cli').prepend(createElement(Bot));
-    this.get('#rail-agent').prepend(createElement(Sparkles));
     this.actions.keychain.addEventListener('change', () => fillKeychainSelect(this.field('keychainId') as HTMLSelectElement, this.actions.keychain.keys));
     this.dialog = this.get<HTMLDialogElement>('#host-editor-dialog');
     this.form = this.get<HTMLFormElement>('#cloud-host-form');
@@ -142,6 +137,7 @@ export class Dashboard {
       event.preventDefault();
       try {
         const { redirect } = await api<{ redirect: string }>('/api/auth/logout', 'POST');
+        window.dispatchEvent(new Event('edgessh:signed-out'));
         location.assign(redirect);
       } catch (error) { this.notice(error instanceof Error ? error.message : '退出失败，请重试。'); }
     });
@@ -162,7 +158,6 @@ export class Dashboard {
     this.get('#rail-keychain').addEventListener('click', () => this.showKeychain());
     this.get('#rail-forward').addEventListener('click', () => this.showForwarding());
     this.get('#rail-agent-cli').addEventListener('click', () => this.showAgentCli());
-    this.get('#rail-agent').addEventListener('click', () => this.showAgent());
     for (const id of ['#quick-connect', '#bottom-quick']) this.get(id).addEventListener('click', async () => {
       if (this.busy || !this.actions.files.confirmLeave()) return;
       if (!(await this.actions.leaveWorkspace())) return;
@@ -247,7 +242,6 @@ export class Dashboard {
     this.hosts = hosts;
     this.actions.files.setHosts(hosts);
     this.forwarding.setHosts(hosts);
-    this.agent.setHosts(hosts);
     if (this.group && !hosts.some((host) => host.group === this.group)) this.group = '';
     this.renderFilters(); this.renderList();
     this.globe?.setHosts(hosts);
@@ -265,7 +259,6 @@ export class Dashboard {
 
   show(): void {
     this.agentCli.hide();
-    this.agent.hide();
     this.actions.keychain.hide();
     this.forwarding.hide();
     this.actions.files.hide();
@@ -280,7 +273,6 @@ export class Dashboard {
 
   openWorkspace(): void {
     this.agentCli.hide();
-    this.agent.hide();
     this.actions.keychain.hide();
     this.forwarding.hide();
     this.actions.files.hide();
@@ -295,7 +287,6 @@ export class Dashboard {
 
   showFiles(): void {
     this.agentCli.hide();
-    this.agent.hide();
     this.actions.keychain.hide();
     this.forwarding.hide();
     this.actions.snippets.hide();
@@ -311,7 +302,6 @@ export class Dashboard {
   showSnippets(): void {
     if (!this.actions.files.confirmLeave()) return;
     this.agentCli.hide();
-    this.agent.hide();
     this.actions.keychain.hide();
     this.forwarding.hide();
     // 仅切换视图，不结束 SSH；在片段页编辑后可回到同一会话。
@@ -328,7 +318,6 @@ export class Dashboard {
   showForwarding(): void {
     if (!this.actions.files.confirmLeave()) return;
     this.agentCli.hide();
-    this.agent.hide();
     this.actions.keychain.hide();
     this.actions.files.hide();
     this.actions.snippets.hide();
@@ -344,7 +333,6 @@ export class Dashboard {
   showKeychain(): void {
     if (!this.actions.files.confirmLeave()) return;
     this.agentCli.hide();
-    this.agent.hide();
     this.actions.files.hide(); this.actions.snippets.hide(); this.forwarding.hide();
     this.isHome = false; this.root.hidden = false;
     this.get('.home-content').hidden = true;
@@ -356,7 +344,6 @@ export class Dashboard {
 
   showAgentCli(): void {
     if (!this.actions.files.confirmLeave()) return;
-    this.agent.hide();
     this.actions.files.hide(); this.actions.snippets.hide(); this.forwarding.hide(); this.actions.keychain.hide();
     this.isHome = false; this.root.hidden = false;
     this.get('.home-content').hidden = true;
@@ -364,18 +351,6 @@ export class Dashboard {
     document.body.dataset.view = 'agent-cli'; this.selectNavigation('rail-agent-cli');
     this.get('#rail-agent-cli').scrollIntoView({ block: 'nearest', inline: 'nearest' });
     this.globe?.setActive(false); this.agentCli.show();
-  }
-
-  showAgent(): void {
-    if (!this.actions.files.confirmLeave()) return;
-    this.agentCli.hide();
-    this.actions.files.hide(); this.actions.snippets.hide(); this.forwarding.hide(); this.actions.keychain.hide();
-    this.isHome = false; this.root.hidden = false;
-    this.get('.home-content').hidden = true;
-    document.getElementById('app')!.hidden = true;
-    document.body.dataset.view = 'agent'; this.selectNavigation('rail-agent');
-    this.get('#rail-agent').scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    this.globe?.setActive(false); this.agent.show();
   }
 
   private selectNavigation(id: string): void {
@@ -393,7 +368,7 @@ export class Dashboard {
   private signedOut(): void {
     // Authentication revocation must not be blocked by an unsavable draft.
     void this.actions.leaveWorkspace(true);
-    this.agent.clearForLogout();
+    window.dispatchEvent(new Event('edgessh:signed-out'));
     this.actions.snippets.clear();
     this.actions.keychain.clear();
     this.authenticated = false;
@@ -402,7 +377,7 @@ export class Dashboard {
     action.href = '/auth/login'; action.textContent = '登录'; action.title = '管理员登录';
     this.setHosts([]);
     this.get('#host-list').textContent = '请点击右上角「登录」验证管理员身份。';
-    this.root.querySelectorAll<HTMLButtonElement>('[data-add], #quick-connect, #bottom-quick, #rail-snippets, #rail-keychain, #rail-agent').forEach((button) => { button.disabled = true; });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-add], #quick-connect, #bottom-quick, #rail-snippets, #rail-keychain').forEach((button) => { button.disabled = true; });
     this.show();
   }
 

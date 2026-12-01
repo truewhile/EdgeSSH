@@ -55,10 +55,10 @@
 
 ## 内置 AI Agent
 
-EdgeSSH 内置一个可选的 AI Agent 面板，可连接任意 OpenAI Chat Completions 兼容服务（OpenAI、DeepSeek、Moonshot、OpenRouter 或自建网关），用自然语言检查与操作已保存的主机。
+EdgeSSH 内置一个可选的 AI Agent 面板，可连接任意 OpenAI Chat Completions 兼容服务（OpenAI、DeepSeek、Moonshot、OpenRouter 或自建网关），用自然语言检查与操作已保存的主机。入口是 SSH 工作区右侧图标栏顶部的 AI 图标，不在主机总览页。
 
-- 在 **AI Agent → 模型设置** 填写接口地址、模型和 API Key。Key 由 Worker 使用现有 AES-256-GCM 加密后存入 D1，只用于 Worker 代理模型请求，不会返回浏览器。
-- 勾选允许 Agent 操作的主机；未勾选的主机不会出现在工具结果中。
+- 打开右侧 AI 面板，点右上角设置图标填写接口地址、模型和 API Key。Key 由 Worker 使用现有 AES-256-GCM 加密后存入 D1，只用于 Worker 代理模型请求，不会返回浏览器。
+- 面板顶部选择目标主机，默认跟随当前工作区连接的主机；Agent 只能操作选中的这一台。
 - Agent 只能执行非交互式 SSH 命令（现有 `exec` 通道，无 PTY），默认每次执行前需要确认，可切换为自动执行；危险命令黑名单（`rm -rf /`、`mkfs`、`dd` 写盘、关机等）始终拦截。
 - 命令、输出和主机信息会发送到你配置的模型服务。未知或变化的主机指纹不会被自动接受；请先在网页终端确认。
 - 需要部署包含 `migrations/0006_agent.sql` 的版本；`npm run deploy` 会自动迁移，本地 `wrangler dev` 需要先执行 `npx wrangler d1 migrations apply DB --local`。

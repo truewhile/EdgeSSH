@@ -395,6 +395,20 @@
             <div id="workspace-side" class="workspace-side">
               <div class="side-rail" role="tablist" aria-orientation="vertical" aria-label="侧栏面板" data-i18n-aria-label-zh="侧栏面板" data-i18n-aria-label-en="Sidebar panels">
                 <button
+                  id="agent-toggle"
+                  class="rail-tab"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="agent-panel"
+                  aria-expanded="false"
+                  tabindex="-1"
+                  aria-label="AI Agent"
+                  title="AI Agent"
+                  data-i18n-title-zh="AI Agent"
+                  data-i18n-title-en="AI Agent"
+                ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6 13.8 9l5.4 1.8-5.4 1.8L12 18l-1.8-5.4L4.8 10.8 10.2 9Z" /><path d="M18.6 3.4v3M17.1 4.9h3" /></svg></button>
+                <button
                   id="file-manager-tab"
                   class="rail-tab"
                   type="button"
@@ -617,6 +631,7 @@
                 </footer>
               </section>
               <div id="side-snippets" class="side-panel side-snippets" role="tabpanel" aria-labelledby="snippet-toggle" tabindex="0" hidden></div>
+              <section id="agent-panel" class="side-panel agent-panel" role="tabpanel" aria-labelledby="agent-toggle" tabindex="0" hidden></section>
               </div>
             </div>
             <p id="event-message" class="workspace-status" role="status" aria-live="polite">Worker 运行时待命</p>

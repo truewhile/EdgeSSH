@@ -1,5 +1,5 @@
 import { api, type CloudHost } from './cloud-api.ts';
-import { createElement, Sparkles, Settings, Trash2, Terminal, ShieldCheck } from 'lucide';
+import { createElement, Sparkles, Settings, Trash2, Terminal } from 'lucide';
 import {
   buildSystemPrompt,
   formatCommandDisplay,
@@ -24,9 +24,16 @@ interface AgentSettingsView {
   maxSteps: number;
 }
 
+export interface AgentPageOptions {
+  /** 当前工作区可用的主机（通常是已保存到云端的主机库）。 */
+  hosts: () => CloudHost[];
+  /** 当前工作区连接的主机 ID；用于切换工作区时自动跟随。 */
+  preferredHostId: () => string | null;
+}
+
 type ToolStatus = 'approval' | 'running' | 'done' | 'error' | 'denied' | 'blocked' | 'unknown';
 
-const STORAGE_KEY = 'edgessh.agent.session.v1';
+const STORAGE_KEY = 'edgessh.agent.panel.v1';
 const MAX_STORED_MESSAGES = 40;
 const DEFAULT_MAX_STEPS = 8;
 
@@ -82,10 +89,11 @@ function toolResultOk(content: string | undefined): boolean {
 export class AgentPage {
   readonly root = document.createElement('section');
   private hosts: CloudHost[] = [];
+  private currentHostId: string | null = null;
+  private manualHostSelection = false;
   private settings: AgentSettingsView | null = null;
   private settingsLoaded = false;
   private conversation: AgentMessage[] = [];
-  private selected = new Set<string>();
   private readonly statuses = new Map<string, ToolStatus>();
   private readonly toolDisplay = new Map<string, string>();
   private readonly approvals = new Map<string, (accepted: boolean) => void>();
@@ -97,56 +105,46 @@ export class AgentPage {
   private readonly dialog: HTMLDialogElement;
   private readonly form: HTMLFormElement;
 
-  constructor() {
+  constructor(private readonly options: AgentPageOptions) {
     this.root.className = 'agent-page';
     this.root.hidden = true;
-    this.root.setAttribute('aria-labelledby', 'agent-heading');
+    this.root.setAttribute('aria-label', 'AI Agent');
     this.root.innerHTML = `
-      <header class="agent-heading">
-        <div>
-          <p class="home-eyebrow">AI OPERATIONS</p>
-          <h1 id="agent-heading" tabindex="-1">AI Agent</h1>
-          <p data-i18n-zh="用自然语言检查与操作你的主机。命令仍然通过现有 SSH 会话执行。" data-i18n-en="Inspect and operate your hosts in natural language. Commands still run through your existing SSH sessions."></p>
-        </div>
-        <div class="agent-heading-actions">
+      <header class="agent-head">
+        <div class="agent-identity">
+          <strong>AI Agent</strong>
           <span class="agent-state" data-state></span>
-          <button class="home-button" type="button" data-settings><span data-i18n-zh="模型设置" data-i18n-en="Model settings"></span></button>
-          <button class="home-button" type="button" data-clear><span data-i18n-zh="清空对话" data-i18n-en="Clear chat"></span></button>
+        </div>
+        <div class="agent-head-actions">
+          <button class="agent-icon-button" type="button" data-settings aria-label="模型设置" title="模型设置" data-i18n-aria-label-zh="模型设置" data-i18n-aria-label-en="Model settings" data-i18n-title-zh="模型设置" data-i18n-title-en="Model settings"></button>
+          <button class="agent-icon-button" type="button" data-clear aria-label="清空对话" title="清空对话" data-i18n-aria-label-zh="清空对话" data-i18n-aria-label-en="Clear chat" data-i18n-title-zh="清空对话" data-i18n-title-en="Clear chat"></button>
         </div>
       </header>
-      <div class="agent-layout">
-        <aside class="agent-hosts" aria-labelledby="agent-hosts-heading">
-          <div class="agent-hosts-head">
-            <h2 id="agent-hosts-heading"><span data-i18n-zh="授权主机" data-i18n-en="Authorized hosts"></span></h2>
-            <span data-host-count></span>
-          </div>
-          <p class="agent-hosts-hint" data-i18n-zh="Agent 只能操作勾选的主机；未勾选的主机不会出现在它的工具结果里。" data-i18n-en="The agent can only touch checked hosts; unchecked hosts never appear in its tool results."></p>
-          <div class="agent-host-list" data-host-list></div>
-        </aside>
-        <main class="agent-chat" aria-label="Agent chat">
-          <div class="agent-transcript" data-transcript role="log" aria-live="polite"></div>
-          <div class="agent-composer">
-            <textarea data-input rows="3" maxlength="8000" data-i18n-placeholder-zh="例如：检查已勾选主机的磁盘使用率，找出占用最高的目录。" data-i18n-placeholder-en="For example: check disk usage on the selected hosts and find the largest directories."></textarea>
-            <div class="agent-composer-actions">
-              <span class="agent-step" data-step></span>
-              <button class="home-button" type="button" data-stop hidden><span data-i18n-zh="停止" data-i18n-en="Stop"></span></button>
-              <button class="home-button primary" type="button" data-send><span data-i18n-zh="发送" data-i18n-en="Send"></span></button>
-            </div>
-          </div>
-          <p class="agent-notice" data-notice role="status" aria-live="polite"></p>
-        </main>
+      <label class="agent-host-picker">
+        <span data-i18n-zh="目标主机" data-i18n-en="Target host"></span>
+        <select data-host-select></select>
+      </label>
+      <div class="agent-transcript" data-transcript role="log" aria-live="polite"></div>
+      <div class="agent-composer">
+        <textarea data-input rows="2" maxlength="8000" data-i18n-placeholder-zh="告诉 Agent 要检查或操作什么…" data-i18n-placeholder-en="Tell the agent what to check or change…"></textarea>
+        <div class="agent-composer-actions">
+          <span class="agent-step" data-step></span>
+          <button class="agent-button" type="button" data-agent-stop hidden><span data-i18n-zh="停止" data-i18n-en="Stop"></span></button>
+          <button class="agent-button primary" type="button" data-send><span data-i18n-zh="发送" data-i18n-en="Send"></span></button>
+        </div>
       </div>
-      <dialog class="host-dialog agent-dialog" aria-labelledby="agent-settings-title">
+      <p class="agent-notice" data-notice role="status" aria-live="polite"></p>
+      <dialog class="agent-dialog" aria-labelledby="agent-settings-title">
         <form data-settings-form autocomplete="off">
-          <div class="dialog-heading">
-            <div><p class="home-eyebrow">OPENAI-COMPATIBLE</p><h2 id="agent-settings-title" data-i18n-zh="模型服务设置" data-i18n-en="Model provider"></h2></div>
-            <button type="button" class="home-button" data-close aria-label="Close">×</button>
+          <div class="agent-dialog-head">
+            <strong id="agent-settings-title" data-i18n-zh="模型服务" data-i18n-en="Model provider"></strong>
+            <button class="agent-icon-button" type="button" data-close aria-label="关闭" data-i18n-aria-label-zh="关闭" data-i18n-aria-label-en="Close">×</button>
           </div>
-          <p class="agent-dialog-intro" data-i18n-zh="API Key 由 Worker 加密保存，只用于代理模型请求，不会返回给浏览器。" data-i18n-en="The API key is encrypted in your Worker and used only for proxied model calls; it is never returned to the browser."></p>
-          <div class="host-form-grid">
-            <label class="wide"><span data-i18n-zh="接口地址" data-i18n-en="Base URL"></span><input name="baseUrl" maxlength="300" placeholder="https://api.openai.com/v1" required spellcheck="false"></label>
-            <label class="wide"><span data-i18n-zh="模型" data-i18n-en="Model"></span><input name="model" maxlength="120" placeholder="gpt-4o-mini" required spellcheck="false"></label>
-            <label class="wide"><span data-i18n-zh="API Key" data-i18n-en="API key"></span><input name="apiKey" type="password" maxlength="4096" placeholder="sk-..." spellcheck="false"></label>
+          <p class="agent-dialog-intro" data-i18n-zh="连接任意 OpenAI 兼容接口。API Key 由 Worker 加密保存，只用于代理请求。" data-i18n-en="Connect any OpenAI-compatible endpoint. The API key is encrypted by your Worker and used only for proxied calls."></p>
+          <div class="agent-form">
+            <label><span data-i18n-zh="接口地址" data-i18n-en="Base URL"></span><input name="baseUrl" maxlength="300" placeholder="https://api.openai.com/v1" required spellcheck="false"></label>
+            <label><span data-i18n-zh="模型" data-i18n-en="Model"></span><input name="model" maxlength="120" placeholder="gpt-4o-mini" required spellcheck="false"></label>
+            <label><span data-i18n-zh="API Key" data-i18n-en="API key"></span><input name="apiKey" type="password" maxlength="4096" placeholder="sk-..." spellcheck="false"></label>
             <label><span data-i18n-zh="权限模式" data-i18n-en="Permission mode"></span>
               <select name="permissionMode">
                 <option value="confirm" data-i18n-zh="每次执行前确认（推荐）" data-i18n-en="Confirm every command (recommended)"></option>
@@ -155,27 +153,36 @@ export class AgentPage {
             </label>
             <label><span data-i18n-zh="最大步骤" data-i18n-en="Max steps"></span><input name="maxSteps" type="number" min="1" max="20" step="1" value="8" required></label>
           </div>
-          <p class="host-form-disclosure" data-i18n-zh="兼容 OpenAI Chat Completions 的服务均可使用，例如 OpenAI、DeepSeek、Moonshot、OpenRouter 或自建网关。地址需为公网 HTTPS。命令内容和输出会发送给该服务，请勿处理超出授权范围的敏感数据。" data-i18n-en="Works with any OpenAI Chat Completions compatible service (OpenAI, DeepSeek, Moonshot, OpenRouter, or a self-hosted gateway). The URL must be public HTTPS. Commands and their output are sent to that service; do not process data beyond your authorization."></p>
-          <p class="host-form-error" data-settings-error role="alert" hidden></p>
-          <div class="dialog-actions">
-            <button class="home-button" type="button" data-test><span data-i18n-zh="测试连接" data-i18n-en="Test connection"></span></button>
-            <button class="home-button" type="button" data-close><span data-i18n-zh="取消" data-i18n-en="Cancel"></span></button>
-            <button class="home-button primary" type="submit" data-save><span data-i18n-zh="保存" data-i18n-en="Save"></span></button>
+          <p class="agent-dialog-hint" data-i18n-zh="兼容 OpenAI Chat Completions 的服务均可使用，例如 OpenAI、DeepSeek、Moonshot、OpenRouter 或自建网关。地址需为公网 HTTPS；命令内容和输出会发送给该服务。" data-i18n-en="Works with any OpenAI Chat Completions compatible service, such as OpenAI, DeepSeek, Moonshot, OpenRouter, or a self-hosted gateway. The URL must be public HTTPS; commands and their output are sent to that service."></p>
+          <p class="agent-dialog-error" data-settings-error role="alert" hidden></p>
+          <div class="agent-dialog-actions">
+            <button class="agent-button" type="button" data-test><span data-i18n-zh="测试连接" data-i18n-en="Test connection"></span></button>
+            <button class="agent-button" type="button" data-close><span data-i18n-zh="取消" data-i18n-en="Cancel"></span></button>
+            <button class="agent-button primary" type="submit" data-save><span data-i18n-zh="保存" data-i18n-en="Save"></span></button>
           </div>
         </form>
       </dialog>`;
 
     this.dialog = this.get<HTMLDialogElement>('.agent-dialog');
     this.form = this.get<HTMLFormElement>('[data-settings-form]');
-    this.get('[data-settings]').prepend(createElement(Settings));
-    this.get('[data-clear]').prepend(createElement(Trash2));
-    this.get('.agent-hosts-head h2').prepend(createElement(ShieldCheck));
-    this.get('[data-send]').prepend(createElement(Sparkles));
+    this.get('.agent-identity strong').prepend(createElement(Sparkles));
+    this.get('[data-settings]').append(createElement(Settings));
+    this.get('[data-clear]').append(createElement(Trash2));
 
     this.get('[data-settings]').addEventListener('click', () => this.openSettings());
     this.get('[data-clear]').addEventListener('click', () => this.clearConversation());
     this.get('[data-send]').addEventListener('click', () => void this.send());
-    this.get('[data-stop]').addEventListener('click', () => this.stop());
+    this.get('[data-agent-stop]').addEventListener('click', () => this.stop());
+    this.get<HTMLSelectElement>('[data-host-select]').addEventListener('change', (event) => {
+      const select = event.currentTarget as HTMLSelectElement;
+      const next = select.value || null;
+      const changed = next !== this.currentHostId;
+      this.currentHostId = next;
+      this.manualHostSelection = true;
+      if (changed) this.resetConversationForHostChange();
+      this.persist();
+      this.renderState();
+    });
     this.get('[data-input]').addEventListener('keydown', (event) => {
       const keyboard = event as KeyboardEvent;
       if (keyboard.key === 'Enter' && !keyboard.shiftKey && !keyboard.isComposing) {
@@ -208,23 +215,98 @@ export class AgentPage {
     for (const node of this.root.querySelectorAll<HTMLElement>('[data-i18n-placeholder-zh][data-i18n-placeholder-en]')) {
       node.setAttribute('placeholder', english ? node.dataset.i18nPlaceholderEn! : node.dataset.i18nPlaceholderZh!);
     }
+    for (const node of this.root.querySelectorAll<HTMLElement>('[data-i18n-aria-label-zh][data-i18n-aria-label-en]')) {
+      node.setAttribute('aria-label', english ? node.dataset.i18nAriaLabelEn! : node.dataset.i18nAriaLabelZh!);
+    }
+    for (const node of this.root.querySelectorAll<HTMLElement>('[data-i18n-title-zh][data-i18n-title-en]')) {
+      node.setAttribute('title', english ? node.dataset.i18nTitleEn! : node.dataset.i18nTitleZh!);
+    }
   }
 
-  setHosts(hosts: CloudHost[]): void {
-    this.hosts = hosts;
-    for (const id of [...this.selected]) if (!hosts.some((host) => host.id === id)) this.selected.delete(id);
-    this.renderHosts();
+  /** 主机列表变化时刷新下拉框；默认跟随当前工作区连接的主机。 */
+  refresh(): void {
+    this.hosts = this.options.hosts();
+    if (this.running) {
+      this.renderHostOptions();
+      this.renderState();
+      return;
+    }
+    const previous = this.currentHostId;
+    const preferred = this.options.preferredHostId();
+    if (!this.manualHostSelection && preferred && this.hosts.some((host) => host.id === preferred)) {
+      this.currentHostId = preferred;
+    }
+    if (!this.currentHostId || !this.hosts.some((host) => host.id === this.currentHostId)) {
+      this.currentHostId = preferred && this.hosts.some((host) => host.id === preferred)
+        ? preferred
+        : this.hosts[0]?.id ?? null;
+      this.manualHostSelection = false;
+    }
+    if (previous && this.currentHostId && previous !== this.currentHostId) this.resetConversationForHostChange();
+    this.renderHostOptions();
+    this.renderState();
+  }
+
+  /** 工作区切换连接后，重新选中新主机。 */
+  followActiveHost(): void {
+    this.manualHostSelection = false;
+    this.refresh();
+  }
+
+  private resetConversationForHostChange(): void {
+    if (!this.conversation.length) return;
+    this.conversation = [];
+    this.statuses.clear();
+    this.toolDisplay.clear();
+    this.liveNode = undefined;
+    this.renderTranscript();
     this.persist();
+    this.notice(this.t('已切换目标主机，对话已清空。', 'Target host changed; the conversation was cleared.'));
+  }
+
+  private currentHost(): CloudHost | null {
+    return this.currentHostId ? this.hosts.find((host) => host.id === this.currentHostId) ?? null : null;
+  }
+
+  private renderHostOptions(): void {
+    const select = this.get<HTMLSelectElement>('[data-host-select]');
+    select.replaceChildren();
+    if (!this.hosts.length) {
+      select.append(new Option(this.t('没有已保存的主机', 'No saved hosts'), ''));
+      select.disabled = true;
+      return;
+    }
+    select.disabled = false;
+    for (const host of this.hosts) {
+      select.append(new Option(`${host.name} · ${host.username}@${host.host}:${host.port}`, host.id));
+    }
+    if (this.currentHostId) select.value = this.currentHostId;
+  }
+
+  private renderState(): void {
+    const state = this.get('[data-state]');
+    if (!this.settings) state.textContent = this.t('正在读取设置…', 'Loading settings…');
+    else if (!this.settings.configured) state.textContent = this.t('未配置模型服务', 'No provider configured');
+    else state.textContent = `${this.settings.model} · ${this.settings.permissionMode === 'auto' ? this.t('自动执行', 'Auto') : this.t('执行前确认', 'Confirm')}`;
+    state.classList.toggle('is-ready', Boolean(this.settings?.configured));
+    const send = this.get<HTMLButtonElement>('[data-send]');
+    send.disabled = this.running || !this.settings?.configured || !this.currentHostId;
+    this.get<HTMLButtonElement>('[data-agent-stop]').hidden = !this.running;
+    const select = this.get<HTMLSelectElement>('[data-host-select]');
+    select.disabled = this.running || !this.hosts.length;
+  }
+
+  setVisible(visible: boolean): void {
+    if (visible) this.show();
+    else this.hide();
   }
 
   show(): void {
     this.root.hidden = false;
-    void this.ensureSettings();
     this.applyStaticLanguage();
-    this.renderHosts();
+    this.refresh();
     this.renderTranscript();
-    this.renderState();
-    this.get<HTMLElement>('#agent-heading').focus({ preventScroll: true });
+    void this.ensureSettings();
   }
 
   hide(): void {
@@ -256,49 +338,6 @@ export class AgentPage {
     this.renderState();
   }
 
-  private renderState(): void {
-    const state = this.get('[data-state]');
-    if (!this.settings) state.textContent = this.t('正在读取设置…', 'Loading settings…');
-    else if (!this.settings.configured) state.textContent = this.t('未配置模型服务', 'No provider configured');
-    else state.textContent = `${this.settings.model} · ${this.settings.permissionMode === 'auto' ? this.t('自动执行', 'Auto') : this.t('执行前确认', 'Confirm')}`;
-    state.classList.toggle('is-ready', Boolean(this.settings?.configured));
-    const send = this.get<HTMLButtonElement>('[data-send]');
-    send.disabled = this.running || !this.settings?.configured;
-    this.get<HTMLButtonElement>('[data-stop]').hidden = !this.running;
-    this.get<HTMLTextAreaElement>('[data-input]').disabled = false;
-  }
-
-  private renderHosts(): void {
-    const list = this.get('[data-host-list]');
-    list.replaceChildren();
-    if (!this.hosts.length) {
-      list.append(element('p', 'agent-hosts-empty', this.t('还没有保存的主机。请先在总览添加主机。', 'No saved hosts yet. Add one from the overview first.')));
-    } else {
-      for (const host of this.hosts) {
-        const row = element('label', 'agent-host-row');
-        const input = element('input');
-        input.type = 'checkbox';
-        input.checked = this.selected.has(host.id);
-        input.addEventListener('change', () => {
-          if (input.checked) this.selected.add(host.id);
-          else this.selected.delete(host.id);
-          this.renderHostCount();
-          this.persist();
-        });
-        const copy = element('span', 'agent-host-copy');
-        copy.append(element('strong', '', host.name), element('small', '', `${host.username}@${host.host}:${host.port}`));
-        const meta = element('span', 'agent-host-meta', host.group || this.t('未分组', 'Ungrouped'));
-        row.append(input, copy, meta);
-        list.append(row);
-      }
-    }
-    this.renderHostCount();
-  }
-
-  private renderHostCount(): void {
-    this.get('[data-host-count]').textContent = this.t(`${this.selected.size} 台已选择`, `${this.selected.size} selected`);
-  }
-
   private renderTranscript(): void {
     const transcript = this.get<HTMLElement>('[data-transcript]');
     transcript.replaceChildren();
@@ -310,7 +349,7 @@ export class AgentPage {
     if (!this.conversation.length) {
       const empty = element('div', 'agent-empty');
       empty.append(element('strong', '', this.t('从一句自然语言开始', 'Start with plain language')),
-        element('p', '', this.t('选择左侧主机，然后让 Agent 检查磁盘、日志、服务状态或执行维护命令。', 'Select hosts on the left, then ask the agent to inspect disks, logs, services, or run maintenance commands.')));
+        element('p', '', this.t('选择上方主机，然后让 Agent 检查磁盘、日志、服务状态或执行维护命令。', 'Pick a host above, then ask the agent to inspect disks, logs, services, or run maintenance commands.')));
       transcript.append(empty);
     }
     for (const message of this.conversation) {
@@ -368,10 +407,10 @@ export class AgentPage {
 
     if (status === 'approval') {
       const actions = element('div', 'agent-tool-actions');
-      const allow = element('button', 'home-button primary', this.t('允许一次', 'Allow once'));
+      const allow = element('button', 'agent-button primary', this.t('允许一次', 'Allow once'));
       allow.type = 'button';
       allow.addEventListener('click', () => this.resolveApproval(call.id, true));
-      const deny = element('button', 'home-button', this.t('拒绝', 'Deny'));
+      const deny = element('button', 'agent-button', this.t('拒绝', 'Deny'));
       deny.type = 'button';
       deny.addEventListener('click', () => this.resolveApproval(call.id, false));
       actions.append(allow, deny);
@@ -448,7 +487,11 @@ export class AgentPage {
       this.notice(this.t('请先配置模型服务。', 'Configure a model provider first.'), true);
       return;
     }
-    const activeHosts = this.hosts.filter((host) => this.selected.has(host.id));
+    const host = this.currentHost();
+    if (!host) {
+      this.notice(this.t('请先保存并选择一台主机。', 'Save and select a host first.'), true);
+      return;
+    }
     const permissionMode = this.settings.permissionMode;
     const maxSteps = Math.min(20, Math.max(1, this.settings.maxSteps || DEFAULT_MAX_STEPS));
     const stepLabel = this.get('[data-step]');
@@ -469,7 +512,7 @@ export class AgentPage {
         stepLabel.textContent = this.t(`第 ${step}/${maxSteps} 步`, `Step ${step}/${maxSteps}`);
         this.liveNode = undefined;
         const messages: AgentMessage[] = [
-          { role: 'system', content: buildSystemPrompt({ hosts: activeHosts, permissionMode }) },
+          { role: 'system', content: buildSystemPrompt({ hosts: [host], permissionMode }) },
           ...trimConversation(this.conversation),
         ];
         const turn = await streamAgentTurn({
@@ -478,6 +521,9 @@ export class AgentPage {
           onDelta: (content) => this.updateLiveAssistant(content),
         });
         this.clearLiveAssistant();
+        if (!turn.content.trim() && !turn.toolCalls.length) {
+          this.notice(this.t('模型没有返回内容，请检查模型配置。', 'The model returned no content; check the model configuration.'), true);
+        }
         this.conversation.push({
           role: 'assistant',
           content: turn.content,
@@ -494,7 +540,7 @@ export class AgentPage {
         if (!turn.toolCalls.length) break;
         for (const call of turn.toolCalls) {
           if (this.abort.signal.aborted) break;
-          const content = await this.executeTool(call, activeHosts, permissionMode);
+          const content = await this.executeTool(call, host, permissionMode);
           this.conversation.push({ role: 'tool', tool_call_id: call.id, content });
           this.persist();
           this.renderTranscript();
@@ -541,26 +587,25 @@ export class AgentPage {
     this.liveNode = undefined;
   }
 
-  private async executeTool(call: AgentToolCall, hosts: CloudHost[], permissionMode: AgentPermissionMode): Promise<string> {
+  private async executeTool(call: AgentToolCall, host: CloudHost, permissionMode: AgentPermissionMode): Promise<string> {
     const args = safeArguments(call.arguments);
     if (call.name === 'list_hosts') {
       this.updateToolCard(call.id, 'done');
-      return JSON.stringify(hosts.map((host) => ({
+      return JSON.stringify([{
         hostId: host.id,
         name: host.name,
         address: `${host.username}@${host.host}:${host.port}`,
         group: host.group,
         os: host.system ? [host.system.name, host.system.version, host.system.architecture].filter(Boolean).join(' ') : 'unknown',
-      })));
+      }]);
     }
     if (call.name !== 'run_command') {
       this.updateToolCard(call.id, 'error');
       return JSON.stringify({ ok: false, error: `Unknown tool: ${call.name}` });
     }
-    const host = typeof args.hostId === 'string' ? hosts.find((item) => item.id === args.hostId) : undefined;
-    if (!host) {
+    if (typeof args.hostId === 'string' && args.hostId !== host.id) {
       this.updateToolCard(call.id, 'error');
-      return JSON.stringify({ ok: false, error: 'hostId is not one of the authorized hosts. Call list_hosts and use an exact hostId.' });
+      return JSON.stringify({ ok: false, error: 'The workspace Agent is scoped to the selected host. Use list_hosts for its exact hostId.' });
     }
     const command = typeof args.command === 'string' ? args.command.trim() : '';
     if (!command || command.length > 8192 || command.includes('\0')) {
@@ -715,7 +760,7 @@ export class AgentPage {
     if (this.discardPersistence) return;
     try {
       const conversation = normalizeConversation(this.conversation.slice(-MAX_STORED_MESSAGES));
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected: [...this.selected], conversation }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ hostId: this.currentHostId, conversation }));
     } catch { /* 本地存储不可用或已满时不影响当前对话。 */ }
   }
 
@@ -723,10 +768,8 @@ export class AgentPage {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
-      const data = JSON.parse(raw) as { selected?: unknown; conversation?: unknown };
-      if (Array.isArray(data.selected)) {
-        for (const id of data.selected) if (typeof id === 'string') this.selected.add(id);
-      }
+      const data = JSON.parse(raw) as { hostId?: unknown; conversation?: unknown };
+      if (typeof data.hostId === 'string') this.currentHostId = data.hostId;
       if (Array.isArray(data.conversation)) {
         this.conversation = data.conversation.filter(isAgentMessage).slice(-MAX_STORED_MESSAGES);
       }

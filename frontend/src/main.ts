@@ -24,6 +24,7 @@ import { createTerminalAutocomplete, type TerminalAutocompleteController } from 
 import { cwdFromOsc7, DirectoryCache } from './terminal-directory';
 import { WebSocketReconnectManager } from './ws-reconnect';
 import type { ReconnectLogEntry } from './ws-reconnect';
+import { AgentPage } from './agent-page';
 import './style.css';
 
 type AuthMethod = 'password' | 'publickey';
@@ -325,6 +326,8 @@ const ui = {
   autocompleteToggle: element<HTMLButtonElement>('terminal-autocomplete'),
   snippetToggle: element<HTMLButtonElement>('snippet-toggle'),
   sideSnippets: element<HTMLElement>('side-snippets'),
+  agentToggle: element<HTMLButtonElement>('agent-toggle'),
+  agentPanel: element<HTMLElement>('agent-panel'),
   sideResizer: element<HTMLElement>('side-resizer'),
   toastRegion: element<HTMLElement>('toast-region'),
   hostKeyDialog: element<HTMLDialogElement>('host-key-dialog'),
@@ -444,6 +447,7 @@ let processManager: ProcessManager;
 let terminalTools: TerminalToolsController | undefined;
 let terminalAutocomplete: TerminalAutocompleteController | undefined;
 let commandHistoryPanel: CommandHistoryPanel | undefined;
+let agentPanel: AgentPage | undefined;
 const commandHistory = new CommandHistoryStore();
 /** 目录预读走 SFTP 的独立 tree- 请求，不会打断右侧文件面板的浏览位置。 */
 const terminalDirectories = new DirectoryCache({
@@ -857,6 +861,14 @@ function passwordContext(profile: Pick<SavedProfile, 'host' | 'port' | 'username
   return historyKey(profile.host, profile.port, profile.username);
 }
 
+/** 工作区当前主机对应的已保存主机 ID；AI 面板用它自动跟随当前会话。 */
+function currentSavedHostId(): string | null {
+  const id = ui.profileId.value;
+  if (id && profiles.some((profile) => profile.id === id)) return id;
+  const match = profiles.find((profile) => passwordContext(profile) === currentTargetKey);
+  return match?.id ?? null;
+}
+
 async function loadProfiles(): Promise<SavedProfile[]> {
   const saved = await listHosts();
   hostKeys = Object.fromEntries(saved.filter((host) => host.fingerprint).map((host) => [passwordContext(host), host.fingerprint]));
@@ -1040,6 +1052,7 @@ async function applyProfile(profile: SavedProfile): Promise<void> {
   const context = passwordContext(profile);
   clearCredentials();
   ui.profileId.value = profile.id;
+  agentPanel?.followActiveHost();
   ui.host.value = profile.host;
   ui.port.value = String(profile.port);
   ui.username.value = profile.username;
@@ -1136,6 +1149,7 @@ async function saveConnectedProfile(): Promise<void> {
   }
   const retained = profiles.find((item) => passwordContext(item) === operation.target);
   if (targetKey() === operation.target && retained) ui.profileId.value = retained.id;
+  agentPanel?.followActiveHost();
   renderProfiles();
   if (!result.applied) return;
   toast(bilingual('主机已加密保存至云端。', 'Host encrypted and saved to the cloud.'));
@@ -1158,6 +1172,7 @@ async function deleteProfile(id: string): Promise<void> {
 
 function renderProfiles(): void {
   dashboard?.setHosts(profiles);
+  agentPanel?.refresh();
   ui.profileList.replaceChildren();
   ui.profileCount.textContent = String(profiles.length);
   if (profiles.length === 0) {
@@ -1497,7 +1512,7 @@ function sendHostKeyDecision(accept: boolean): void {
     : bilingual('主机密钥已拒绝。', 'Host key rejected.'), 'host-key', !accept);
 }
 
-type WorkspaceTab = 'files' | 'processes' | 'history' | 'log' | 'command' | 'snippets';
+type WorkspaceTab = 'agent' | 'files' | 'processes' | 'history' | 'log' | 'command' | 'snippets';
 let activeWorkspaceTab: WorkspaceTab | null = null;
 
 const SIDE_WIDTH_STORAGE_KEY = 'workers-webssh.side-width';
@@ -1507,6 +1522,7 @@ let sideWidth = Number(localStorage.getItem(SIDE_WIDTH_STORAGE_KEY)) || 440;
 
 function sideTabButtons(): Record<WorkspaceTab, HTMLButtonElement> {
   return {
+    agent: ui.agentToggle,
     files: ui.fileManagerTab,
     processes: ui.processManagerTab,
     history: ui.commandHistoryTab,
@@ -1518,6 +1534,7 @@ function sideTabButtons(): Record<WorkspaceTab, HTMLButtonElement> {
 
 function sideTabPanels(): Record<WorkspaceTab, HTMLElement> {
   return {
+    agent: ui.agentPanel,
     files: ui.fileManagerPanel,
     processes: ui.processManagerPanel,
     history: ui.commandHistoryPanel,
@@ -1643,6 +1660,7 @@ function setWorkspaceTab(tab: WorkspaceTab | null, focus = false, rovingTab = ta
     snippetPanel.style.display = host ? '' : 'none';
   }
   if (tab !== null) applySideWidth();
+  agentPanel?.setVisible(tab === 'agent');
   commandHistoryPanel?.setVisible(tab === 'history');
   if (tab === 'log') requestAnimationFrame(() => { ui.eventLog.scrollTop = ui.eventLog.scrollHeight; });
   if (focus) buttons[rovingTab].focus();
@@ -1656,7 +1674,7 @@ function toggleWorkspaceTab(tab: WorkspaceTab): void {
 function handleWorkspaceTabKey(event: KeyboardEvent): void {
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
-  const tabs: WorkspaceTab[] = ['files', 'processes', 'history', 'log', 'command', 'snippets'];
+  const tabs: WorkspaceTab[] = ['agent', 'files', 'processes', 'history', 'log', 'command', 'snippets'];
   const buttons = sideTabButtons();
   const current = tabs.findIndex((tab) => buttons[tab] === event.currentTarget);
   const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
@@ -2480,6 +2498,7 @@ document.addEventListener('fullscreenchange', () => {
   else if (filesFullscreen) ui.fullscreenFiles.focus();
   filesFullscreen = active;
 });
+ui.agentToggle.addEventListener('click', () => toggleWorkspaceTab('agent'));
 ui.fileManagerTab.addEventListener('click', () => toggleWorkspaceTab('files'));
 ui.processManagerTab.addEventListener('click', () => toggleWorkspaceTab('processes'));
 ui.commandHistoryTab.addEventListener('click', () => toggleWorkspaceTab('history'));
@@ -2487,6 +2506,7 @@ ui.eventToggle.addEventListener('click', () => toggleWorkspaceTab('log'));
 ui.commandEditorTab.addEventListener('click', () => toggleWorkspaceTab('command'));
 ui.snippetToggle.addEventListener('click', () => toggleWorkspaceTab('snippets'));
 installSideResizer();
+ui.agentToggle.addEventListener('keydown', handleWorkspaceTabKey);
 ui.fileManagerTab.addEventListener('keydown', handleWorkspaceTabKey);
 ui.processManagerTab.addEventListener('keydown', handleWorkspaceTabKey);
 ui.commandHistoryTab.addEventListener('keydown', handleWorkspaceTabKey);
@@ -2564,6 +2584,10 @@ async function initialize(): Promise<void> {
   applyURLParameters();
   // 两个视图共用指纹确认与通知，不能随隐藏的终端容器一起消失。
   document.body.append(ui.hostKeyDialog, ui.toastRegion);
+  agentPanel = new AgentPage({ hosts: () => profiles, preferredHostId: currentSavedHostId });
+  ui.agentPanel.append(agentPanel.root);
+  window.addEventListener('auth-required', () => agentPanel?.clearForLogout());
+  window.addEventListener('edgessh:signed-out', () => agentPanel?.clearForLogout());
   filePage = new FilePage(ui.fileManagerPanel, {
     connect: async (host) => {
       const loading = applyProfile(host);
