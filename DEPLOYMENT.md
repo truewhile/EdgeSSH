@@ -29,7 +29,7 @@
 
 `CUSTOM_DOMAIN` 只填完整主机名，不带 `https://`、路径或通配符。域名必须由部署账户的 Cloudflare Zone 管理；默认情况下 Action 会把该主机名绑定为 **Workers 自定义域名（Custom Domain）**，由 Cloudflare 负责 DNS 与证书。需要使用免费 `workers.dev` 地址时将它留空，不能填写 `*.workers.dev`。
 
-如果该主机名已经绑定到其他服务或其他 DNS 来源，不希望由 Workers 接管整条主机名的自定义域名，可再设置 Variable `IS_ROUTER=true`：此时改为添加普通 **Workers 路由（Workers Route）**，即 `CUSTOM_DOMAIN/*`（例如 `CUSTOM_DOMAIN=ssh.linkmy.fun` 时生成 `ssh.linkmy.fun/*`）。路由模式把该主机名的全部路径交给 Worker，因此需要 **区域（Zone）> Workers 路由（Workers Routes）：编辑（Edit）** 权限，见下文“API Token 权限”。`IS_ROUTER` 只能填 `true` 或 `false`，且必须与 `CUSTOM_DOMAIN` 同时使用；两种绑定互斥，不会同时添加。普通路由不接管 DNS 记录，若该主机名尚无解析，仍需把 DNS 指向 Cloudflare 代理的源站地址。
+如果该主机名已经绑定到其他服务或其他 DNS 来源，不希望由 Workers 接管整条主机名的自定义域名，可再设置 Variable `IS_ROUTER=true`：此时改为添加普通 **Workers 路由（Workers Route）**，即 `CUSTOM_DOMAIN/*`（例如 `CUSTOM_DOMAIN=ssh.linkmy.fun` 时生成 `ssh.linkmy.fun/*`）。路由模式把该主机名的全部路径交给 Worker，因此需要 **区域（Zone）> Workers 路由（Workers Routes）：编辑（Edit）** 权限，见下文“API Token 权限”。`IS_ROUTER` 只能填 `true` 或 `false`，且必须与 `CUSTOM_DOMAIN` 同时使用；两种绑定互斥，不会同时添加。普通路由不接管 DNS 记录：该主机名在本 Zone 内必须已有**开启代理（橙色云）**的记录，仅 CNAME 到其他服务且未代理时请求不经过本账户 Zone，路由不会生效。
 
 从旧版 GitHub 登录配置升级时，先在仓库 Actions 设置中将 `GITHUB_CLIENT_ID`、`GITHUB_ADMIN`（如有）分别改为 `GH_CLIENT_ID`、`GH_ADMIN`，并将原 `GITHUB_CLIENT_SECRET` 的值重新保存为 **Secret** `GH_CLIENT_SECRET`。若曾显式设置 `GITHUB_ADMIN_ID`，改为 `GH_ADMIN_ID`。完成这些配置后再合并或拉取新版并运行 Deploy；旧 Secret 无法从 GitHub 读回，不要为迁移更换 OAuth App 或 `ENCRYPTION_KEY`。已有管理员数字 ID 会从 D1 沿用。
 
@@ -246,6 +246,7 @@ Cloudflare 模式仍可用 `ACCESS_IDP_IDS` 为新 Access 应用选择现成 IdP
 ## 排障
 
 - **Deploy 中 Cloudflare API 返回 403**：检查 API Token 的权限、账户范围与有效期；若自行改成普通路由再检查 Zone 范围。浏览器 OAuth 回调返回 403“不是管理员”是另一回事，不需要扩大 Cloudflare Token 权限。
+- **`IS_ROUTER=true` 的部署在路由环节失败**：日志末尾是 `Trigger configuration for "…" was only partially updated`，`Routes` 段为 `No access to the specified resource`（请求路径 `/workers/scripts/<Worker>/routes`）。此时 Worker 代码已上传、`workers.dev` 可能已关闭，但路由没写进去，入口可能直接不可访问。原因是 Token 缺少 `CUSTOM_DOMAIN` 所在 Zone 的 **区域（Zone）：读取（Read）** 与 **区域（Zone）> Workers 路由（Workers Routes）：编辑（Edit）**，或 Token 的 Zone Resources 没有包含该 Zone。补齐后重跑即可；只希望使用 Workers 自定义域名时删除 `IS_ROUTER`（或设为 `false`）再跑。部署脚本会在上传前读取该 Zone 的路由，权限不足时直接失败，不会再出现“代码已更新但入口缺失”的中间状态。
 - **找不到唯一账户**：限定 Token 到一个账户，或配置 `CLOUDFLARE_ACCOUNT_ID`。
 - **组织读取失败**：先完成 Zero Trust 开通和团队域设置。
 - **首次部署缺少邮箱**：在 Run workflow 输入，或设置 `ADMIN_EMAIL`。

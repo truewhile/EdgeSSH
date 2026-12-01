@@ -6,6 +6,7 @@ import { ensureDatabase } from './cloudflare-d1.ts';
 import { createDeploymentConfig, createPreviewDeploymentConfig, readDeploymentSettings } from './deployment-config.ts';
 import { CloudflareApi, resolveAccountId } from './cloudflare-api.ts';
 import { resolveWorkerHostname, resolveWorkersDevSubdomain } from './cloudflare-access.ts';
+import { assertRouterZoneAccess } from './cloudflare-zone.ts';
 import { previewOrigin } from '../src/forwarding/security.ts';
 import { maskSecrets, prepareEncryptionSecret, readWorkerSecretNames, readWorkerVariable } from './deployment-secrets.ts';
 import { prepareAuthentication, requiredAuthSecrets } from './deployment-auth.ts';
@@ -44,6 +45,11 @@ async function main(): Promise<void> {
   const api = new CloudflareApi(settings.apiToken);
   settings.accountId = await resolveAccountId(api, settings.accountId);
   process.env.CLOUDFLARE_ACCOUNT_ID = settings.accountId;
+  // 普通路由由 Wrangler 在上传之后写入，权限不足会留下“已部署但没有入口”的状态；先在无副作用阶段校验。
+  if (settings.customDomain && settings.isRouter) {
+    const zone = await assertRouterZoneAccess(api, settings, settings.customDomain);
+    console.log(`入口 ${settings.customDomain} 将由 Zone ${zone.name} 的 Workers 路由承载。`);
+  }
   const existingSecrets = await readWorkerSecretNames(api, settings);
   const hostname = settings.customDomain || await resolveWorkerHostname(api, settings);
   let preview = await readWorkerVariable(api, settings, 'PREVIEW_ORIGIN');
