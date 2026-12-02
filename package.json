@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "dev:web": "vite --config vite.config.ts",
+    "dev:mock": "node scripts/dev-mock-server.mjs",
     "build:web": "vite build --config vite.config.ts",
     "typecheck": "tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.frontend.json --noEmit && tsc -p tsconfig.scripts.json --noEmit",
     "test": "node --test --experimental-strip-types --experimental-sqlite tests/*.test.ts",

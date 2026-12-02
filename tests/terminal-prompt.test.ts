@@ -7,6 +7,7 @@ import {
   isNonPromptLine,
   isSensitivePromptText,
   looksLikePrompt,
+  resolveTrackedInput,
   TypedLineTracker,
 } from '../frontend/src/terminal-prompt.ts';
 
@@ -155,4 +156,18 @@ test('Ctrl-C 会中断并重置输入', () => {
   const update = tracker.handleData('\x03');
   assert.equal(update.interrupted, true);
   assert.equal(tracker.value, '');
+});
+
+test('输入来源在回显滞后和缓冲区失步之间正确取舍', () => {
+  // 远端回显落后于按键时，用更完整的按键缓冲区。
+  assert.equal(resolveTrackedInput('docker co', true, 'docker c', true), 'docker co');
+  // 输出已经停止，缓冲区仍只是按键前缀，说明按键缓冲区多记了内容。
+  assert.equal(resolveTrackedInput('docker co', true, 'docker c', false), 'docker c');
+  // 行被清空（工具栏 Ctrl-U / 历史召回）后不能继续沿用旧输入。
+  assert.equal(resolveTrackedInput('docker', true, '', true), '');
+  assert.equal(resolveTrackedInput('dd', true, 'd', false), 'd');
+  // 按键缓冲区不可信时一律以终端行作为唯一依据。
+  assert.equal(resolveTrackedInput('docker co', false, 'docker', true), 'docker');
+  // 两边一致时没有歧义。
+  assert.equal(resolveTrackedInput('git st', true, 'git st', false), 'git st');
 });

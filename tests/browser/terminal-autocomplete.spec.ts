@@ -53,6 +53,89 @@ test('二级命令提示：docker r 列出子命令与中文说明，右方向�
     .join('')).toContain('docker rename');
 });
 
+test('选中候选后第一次回车只补全，不执行', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  const fixture = await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('docker r');
+  const popup = page.locator('.terminal-autocomplete-popup');
+  await expect(popup.locator('.terminal-autocomplete-item')).toHaveCount(5);
+
+  const inputs = () => fixture.calls.filter((call) => call.type === 'input').map((call) => call.data).join('');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(popup).toBeHidden();
+  await expect.poll(inputs).toContain('docker rename');
+  expect(inputs()).not.toContain('\r');
+
+  // 再按一次回车才真正提交给 Shell。
+  await page.keyboard.press('Enter');
+  await expect.poll(inputs).toContain('\r');
+});
+
+test('删掉输入再重新输入同一前缀仍会出现提示', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+  await page.locator('.xterm-helper-textarea').focus();
+
+  await page.keyboard.type('d');
+  await expect(page.locator('.terminal-autocomplete-popup')).toBeVisible();
+  await page.keyboard.press('Backspace');
+  await expect(page.locator('.terminal-autocomplete-popup')).toBeHidden();
+  await page.keyboard.type('d');
+  await expect(page.locator('.terminal-autocomplete-popup')).toBeVisible();
+  await expect(page.locator('.terminal-autocomplete-ghost')).toHaveText('ate');
+});
+
+test('删除键中断后继续输入仍会恢复提示', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+  await page.locator('.xterm-helper-textarea').focus();
+
+  await page.keyboard.type('d');
+  await expect(page.locator('.terminal-autocomplete-popup')).toBeVisible();
+  // Delete 发送 ESC[3~：旧实现会把按键缓冲区永久标记为不可信，之后完全静默。
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.terminal-autocomplete-popup')).toBeHidden();
+  await page.keyboard.type('ocker co');
+  const items = page.locator('.terminal-autocomplete-popup .terminal-autocomplete-item');
+  await expect(items).toHaveCount(3);
+  await expect(items.nth(0)).toContainText('commit');
+  await expect(items.nth(1)).toContainText('compose');
+  await expect(items.nth(2)).toContainText('container');
+});
+
+test('远端整行改写（Ctrl-U / 历史召回）后提示会跟随真实行重算', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+  await page.locator('.xterm-helper-textarea').focus();
+
+  await page.keyboard.type('docker co');
+  const items = page.locator('.terminal-autocomplete-popup .terminal-autocomplete-item');
+  await expect(items).toHaveCount(3);
+
+  // 不经过 xterm 直接发给远端：模拟工具栏 Ctrl-U / 方向键历史召回。
+  await page.evaluate(() => (window as unknown as { wssh: { send(data: string): void } }).wssh.send('\x15'));
+  await expect(page.locator('.terminal-autocomplete-popup')).toBeHidden();
+
+  await page.evaluate(() => (window as unknown as { wssh: { send(data: string): void } }).wssh.send('docker co'));
+  await expect(page.locator('.terminal-autocomplete-popup .terminal-autocomplete-item')).toHaveCount(3);
+  await expect(page.locator('.terminal-autocomplete-ghost')).toHaveText('mmit');
+});
+
 test('目录预读：cd 进入新目录后自动预读该目录', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
   const fixture = await fileFixture(page, { shell: true });

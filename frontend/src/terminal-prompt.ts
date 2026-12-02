@@ -159,6 +159,28 @@ export function currentLineText(terminal: Terminal): string {
   return readLogicalLine(terminal)?.text ?? '';
 }
 
+/**
+ * 选择用于补全的当前输入。
+ *
+ * 按键缓冲区比远端回显更早拿到内容，但工具栏方向键、Tab、Delete 等会直接
+ * 改写远端行而不经过 xterm（也可能由 Shell / readline 自己重绘整行），此时
+ * 按键缓冲区会和终端里的真实行脱节。`optimistic` 为真时按回显滞后处理；
+ * 远端输出停止后（reconcile）必须以终端缓冲区为准，否则会出现「提示停留在
+ * 旧输入」或「删掉再输入就没有提示」。
+ */
+export function resolveTrackedInput(
+  tracked: string,
+  reliable: boolean,
+  bufferInput: string,
+  optimistic: boolean,
+): string {
+  if (!reliable || !tracked) return bufferInput;
+  if (tracked === bufferInput) return tracked;
+  // 只把「缓冲区还是按键前缀」当作回显滞后；缓冲区为空说明行已被清空。
+  if (optimistic && bufferInput && tracked.startsWith(bufferInput)) return tracked;
+  return bufferInput;
+}
+
 export interface TypedLineUpdate {
   entered: boolean;
   interrupted: boolean;

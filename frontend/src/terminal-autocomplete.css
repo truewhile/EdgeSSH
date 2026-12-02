@@ -34,6 +34,12 @@
   z-index: 6;
 }
 
+/* 作者样式里的 display 会覆盖 [hidden] 的默认值，必须显式兜底。 */
+.terminal-autocomplete-popup[hidden],
+.terminal-autocomplete-ghost[hidden] {
+  display: none;
+}
+
 .terminal-autocomplete-popup::-webkit-scrollbar {
   width: 8px;
 }

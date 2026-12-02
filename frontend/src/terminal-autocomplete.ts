@@ -7,7 +7,7 @@ import {
   parseDirectoryCommand,
   type DirectoryCache,
 } from './terminal-directory.ts';
-import { detectPrompt, currentLineText, isNonPromptLine, TypedLineTracker, type PromptState } from './terminal-prompt.ts';
+import { detectPrompt, currentLineText, isNonPromptLine, resolveTrackedInput, TypedLineTracker, type PromptState } from './terminal-prompt.ts';
 import './terminal-autocomplete.css';
 
 export interface AutocompleteSnippet {
@@ -45,6 +45,8 @@ const ENABLED_STORAGE_KEY = 'workers-webssh.terminal-autocomplete';
 const MIN_INPUT_LENGTH = 1;
 const QUERY_DEBOUNCE_MS = 70;
 const PROMPT_CHECK_DEBOUNCE_MS = 80;
+/** 远端回显停止后，再比对一次「按键缓冲区」和终端真实行。 */
+const RECONCILE_DEBOUNCE_MS = 260;
 const MAX_VISIBLE_ITEMS = 50;
 
 /** 候选左侧的小徽标：区分命令、子命令、历史、路径和片段。 */
@@ -92,8 +94,11 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
   let selectedIndex = -1;
   let ghostSuggestion: CompletionSuggestion | null = null;
   let input = '';
+  /** 最近一次计算候选所用的输入；远端重绘后用来判断是否需要重算。 */
+  let renderedInput = '';
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
   let promptTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
   let pathRequestToken = 0;
   let requestedDirectory: string | null = null;
   let disposed = false;
@@ -115,14 +120,8 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
   layer.append(ghost, popup);
   screen.append(layer);
 
-  function promptInput(): string {
-    if (tracker.isReliable && tracker.value) {
-      if (!lastPrompt.userInput || tracker.value.startsWith(lastPrompt.userInput)
-        || lastPrompt.userInput.startsWith(tracker.value)) {
-        return tracker.value;
-      }
-    }
-    return lastPrompt.userInput;
+  function promptInput(prompt: PromptState, optimistic: boolean): string {
+    return resolveTrackedInput(tracker.value, tracker.isReliable, prompt.userInput, optimistic);
   }
 
   function hideSuggestions(): void {
@@ -244,7 +243,7 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
     positionOverlay();
   }
 
-  function computeSuggestions(allowPrefetch: boolean): void {
+  function computeSuggestions(allowPrefetch: boolean, optimistic = true): void {
     if (disposed) return;
     if (!enabled || !connected) {
       hideSuggestions();
@@ -256,10 +255,12 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
     }
     lastPrompt = detectPrompt(terminal);
     if (lastPrompt.sensitive || !lastPrompt.isAtPrompt) {
+      renderedInput = '';
       hideSuggestions();
       return;
     }
-    const current = promptInput();
+    const current = promptInput(lastPrompt, optimistic);
+    renderedInput = current;
     if (current.length < MIN_INPUT_LENGTH || !current.trim()) {
       hideSuggestions();
       return;
@@ -303,6 +304,42 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
       queryTimer = null;
       computeSuggestions(true);
     }, delay);
+  }
+
+  /**
+   * 远端输出停下后对账：以终端里的真实行为准，修正会与工具栏方向键、Tab 补全、
+   * 历史召回脱节的按键缓冲区，并重算仍显示在屏上的候选。
+   */
+  function reconcileInput(): void {
+    if (disposed || !connected) return;
+    if (terminal.buffer.active.type !== 'normal') {
+      hideSuggestions();
+      return;
+    }
+    const prompt = detectPrompt(terminal);
+    lastPrompt = prompt;
+    if (prompt.sensitive || !prompt.isAtPrompt) {
+      renderedInput = '';
+      hideSuggestions();
+      return;
+    }
+    // 输出已经停止，终端里的行就是远端真实输入；按键缓冲区只可能多记或记错。
+    if (tracker.value !== prompt.userInput) tracker.adopt(prompt.userInput);
+    if (prompt.userInput !== renderedInput) {
+      if (queryTimer !== null) {
+        clearTimeout(queryTimer);
+        queryTimer = null;
+      }
+      computeSuggestions(false, false);
+    }
+  }
+
+  function scheduleReconcile(): void {
+    if (reconcileTimer !== null) clearTimeout(reconcileTimer);
+    reconcileTimer = setTimeout(() => {
+      reconcileTimer = null;
+      reconcileInput();
+    }, RECONCILE_DEBOUNCE_MS);
   }
 
   function checkPromptAndDirectory(): void {
@@ -382,6 +419,8 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
       if (!tail) return false;
       tracker.adopt(suggestion.text);
       input = suggestion.text;
+      // 接受后远端回显会重绘整行；同步记录，避免对账时又弹出新一轮候选。
+      renderedInput = suggestion.text;
       options.send(tail);
       return true;
     }
@@ -389,6 +428,7 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
     if (!input) return false;
     tracker.adopt(suggestion.text);
     input = suggestion.text;
+    renderedInput = suggestion.text;
     options.send(`\x15${suggestion.text}`);
     return true;
   }
@@ -440,11 +480,14 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
       schedulePromptCheck();
       return;
     }
-    if (!tracker.isReliable || data.startsWith('\x1b')) {
-      // 方向键 / Tab / 历史搜索会重写整行，旧的灰色提示已经不可信。
+    if (data.includes('\x1b') || data === '\t') {
+      // 方向键 / Tab / 历史搜索 / 粘贴都会重写整行，旧提示已不可信：
+      // 先收起，等远端回显后由 reconcileInput 按真实行重算。
       hideSuggestions();
       return;
     }
+    // 即使按键缓冲区已因 Tab / 方向键失效，也要继续调度：
+    // computeSuggestions 会退回到终端缓冲区里的真实行，而不是永久沉默。
     scheduleSuggestions();
   }
 
@@ -484,8 +527,11 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
     }
     if (event.key === 'Enter' && popupVisible && selectedIndex >= 0) {
       const suggestion = suggestions[selectedIndex];
-      // 只补齐尾部；Enter 继续交给 Shell，因此候选会被直接执行。
-      adoptSuggestion(suggestion);
+      // 只把候选写入命令行，不把这次回车交给 Shell：用户再按一次回车才会执行。
+      if (adoptSuggestion(suggestion)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       hideSuggestions();
     }
   }
@@ -523,6 +569,8 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
   disposables.push(terminal.onData(onData));
   disposables.push(terminal.onWriteParsed(() => {
     schedulePromptCheck();
+    // 回显可能补齐了按键缓冲区里没有的内容，输出停下后对账一次。
+    scheduleReconcile();
     if (!ghost.hidden || !popup.hidden) positionOverlay();
   }));
   disposables.push(terminal.onRender(() => {
@@ -546,6 +594,11 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
       if (!next) {
         hideSuggestions();
         tracker.reset();
+        renderedInput = '';
+        if (reconcileTimer !== null) {
+          clearTimeout(reconcileTimer);
+          reconcileTimer = null;
+        }
         lastPrompt = { isAtPrompt: false, promptText: '', userInput: '', sensitive: false };
         return;
       }
@@ -563,6 +616,11 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
       previousCwd = null;
       requestedDirectory = null;
       pathRequestToken += 1;
+      renderedInput = '';
+      if (reconcileTimer !== null) {
+        clearTimeout(reconcileTimer);
+        reconcileTimer = null;
+      }
       lastPrompt = { isAtPrompt: false, promptText: '', userInput: '', sensitive: false };
       home = options.getHome();
     },
@@ -597,6 +655,7 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
       disposed = true;
       if (queryTimer !== null) clearTimeout(queryTimer);
       if (promptTimer !== null) clearTimeout(promptTimer);
+      if (reconcileTimer !== null) clearTimeout(reconcileTimer);
       for (const disposable of disposables) disposable.dispose();
       terminal.element?.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('pointerdown', onDocumentPointerDown, true);

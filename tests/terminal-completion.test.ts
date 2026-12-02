@@ -226,6 +226,9 @@ test('子命令支持多级路径、sudo 前缀与英文说明', () => {
   assert.ok(third.suggestions.some((item) => item.text === 'docker container ls'));
   assert.ok(third.suggestions.some((item) => item.text === 'docker container logs'));
 
+  const co = getCompletions({ ...base, input: 'docker co', language: 'zh-CN' });
+  assert.deepEqual(co.suggestions.map((item) => item.displayText), ['commit', 'compose', 'container']);
+
   const unknown = getCompletions({ ...base, input: 'dockerx r', language: 'zh-CN' });
   assert.deepEqual(unknown.suggestions, []);
 });

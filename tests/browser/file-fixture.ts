@@ -74,6 +74,11 @@ export async function fileFixture(page: Page, options: { firstSeen?: boolean; cr
           if (shellBuffer.trim() === 'pwd') writeTerminal('/root\r\n');
           shellBuffer = '';
           prompt();
+        } else if (data === '\x15') {
+          // Ctrl-U：readline 清空整行并重绘提示符，用来模拟不经过 xterm 的整行改写。
+          shellBuffer = '';
+          writeTerminal('\r\x1b[2K');
+          prompt();
         } else if (data === '\x7f') {
           shellBuffer = shellBuffer.slice(0, -1);
           writeTerminal('\b \b');
