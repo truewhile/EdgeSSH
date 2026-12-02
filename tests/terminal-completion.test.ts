@@ -187,6 +187,58 @@ test('多条数据源合并后按命令去重', () => {
   assert.ok(texts.every((text) => text.startsWith('l')));
 });
 
+test('二级子命令给出名称与作用说明', () => {
+  const result = getCompletions({
+    input: 'docker r', hostKey: 'a@host:22', history: historyStore(), cwd: null, home: null,
+    directories: new DirectoryCache({ list: async () => [] }), language: 'zh-CN',
+  });
+  assert.deepEqual(
+    result.suggestions.map((item) => [item.text, item.displayText, item.description, item.source]),
+    [
+      ['docker rename', 'rename', '重命名容器', 'subcommand'],
+      ['docker restart', 'restart', '重启一个或多个容器', 'subcommand'],
+      ['docker rm', 'rm', '移除一个或多个容器', 'subcommand'],
+      ['docker rmi', 'rmi', '移除一个或多个镜像', 'subcommand'],
+      ['docker run', 'run', '在新容器中运行命令', 'subcommand'],
+    ],
+  );
+});
+
+test('子命令支持多级路径、sudo 前缀与英文说明', () => {
+  const base = {
+    hostKey: 'a@host:22', history: historyStore(), cwd: null, home: null,
+    directories: new DirectoryCache({ list: async () => [] }),
+  };
+  const remote = getCompletions({ ...base, input: 'git remote a', language: 'zh-CN' });
+  assert.deepEqual(remote.suggestions.map((item) => item.text), ['git remote add']);
+  assert.equal(remote.suggestions[0]?.description, '添加远程仓库');
+
+  const pods = getCompletions({ ...base, input: 'kubectl get po', language: 'en' });
+  assert.deepEqual(pods.suggestions.map((item) => item.text), ['kubectl get pods']);
+  assert.equal(pods.suggestions[0]?.description, 'List pods');
+
+  const sudo = getCompletions({ ...base, input: 'sudo docker r', language: 'zh-CN' });
+  assert.deepEqual(sudo.suggestions.map((item) => item.text), [
+    'sudo docker rename', 'sudo docker restart', 'sudo docker rm', 'sudo docker rmi', 'sudo docker run',
+  ]);
+
+  const third = getCompletions({ ...base, input: 'docker container l', language: 'zh-CN' });
+  assert.ok(third.suggestions.some((item) => item.text === 'docker container ls'));
+  assert.ok(third.suggestions.some((item) => item.text === 'docker container logs'));
+
+  const unknown = getCompletions({ ...base, input: 'dockerx r', language: 'zh-CN' });
+  assert.deepEqual(unknown.suggestions, []);
+});
+
+test('已经完成或没有下一级的子命令不再提示', () => {
+  const base = {
+    hostKey: 'a@host:22', history: historyStore(), cwd: null, home: null,
+    directories: new DirectoryCache({ list: async () => [] }), language: 'zh-CN' as const,
+  };
+  assert.deepEqual(getCompletions({ ...base, input: 'docker rename' }).suggestions, []);
+  assert.deepEqual(getCompletions({ ...base, input: 'docker run nginx' }).suggestions, []);
+});
+
 test('cd 命令推断目录，复合命令与 popd 标记为不确定', () => {
   assert.deepEqual(parseDirectoryCommand('cd /var/log', { cwd: '/root', home: '/home/me' }), {
     cwd: '/var/log', previousCwd: '/root', uncertain: false,

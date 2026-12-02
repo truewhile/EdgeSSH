@@ -1,6 +1,6 @@
 import type { IDisposable, Terminal } from '@xterm/xterm';
 import type { CommandHistoryStore } from './command-history.ts';
-import { getCompletions, type CompletionSuggestion } from './terminal-completion.ts';
+import { getCompletions, type CompletionSuggestion, type SuggestionSource } from './terminal-completion.ts';
 import { invalidateTerminalCellSize, terminalCellSize } from './terminal-cells.ts';
 import {
   cwdFromPrompt,
@@ -46,6 +46,15 @@ const MIN_INPUT_LENGTH = 1;
 const QUERY_DEBOUNCE_MS = 70;
 const PROMPT_CHECK_DEBOUNCE_MS = 80;
 const MAX_VISIBLE_ITEMS = 50;
+
+/** 候选左侧的小徽标：区分命令、子命令、历史、路径和片段。 */
+const SOURCE_BADGES: Record<SuggestionSource, string> = {
+  command: 'C',
+  subcommand: 'S',
+  history: 'H',
+  path: '/',
+  snippet: '★',
+};
 
 function readEnabledPreference(): boolean {
   try {
@@ -143,8 +152,9 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
     if (!popup.hidden) {
       const screenWidth = screen?.clientWidth ?? 0;
       const screenHeight = screen?.clientHeight ?? 0;
-      popup.style.maxHeight = `${Math.max(cell.height * 4, cell.height * 8)}px`;
-      const width = Math.min(420, Math.max(240, (screenWidth || terminal.cols * cell.width) - 16));
+      const screenHeightPx = screenHeight || terminal.rows * cell.height;
+      popup.style.maxHeight = `${Math.min(Math.max(cell.height * 12, 220), Math.max(cell.height * 3, screenHeightPx - cell.height * 3))}px`;
+      const width = Math.min(480, Math.max(300, (screenWidth || terminal.cols * cell.width) - 16));
       popup.style.width = `${width}px`;
       popup.style.left = `${Math.max(0, Math.min(left, (screenWidth || width) - width - 4))}px`;
       const popupHeight = popup.offsetHeight || cell.height * 6;
@@ -158,20 +168,44 @@ export function createTerminalAutocomplete(options: TerminalAutocompleteOptions)
   }
 
   function renderPopup(): void {
-    if (!enabled || !connected || suggestions.length < 2 || input.length < MIN_INPUT_LENGTH) {
+    // 单个候选通常只靠灰色行内提示；但命令 / 子命令的说明本身就是信息，
+    // 单独一条时也弹出来，避免用户看不到它是干什么的。
+    const singleDescribed = suggestions.length === 1
+      && (suggestions[0]?.source === 'command' || suggestions[0]?.source === 'subcommand');
+    if (!enabled || !connected || input.length < MIN_INPUT_LENGTH
+      || (!singleDescribed && suggestions.length < 2)) {
       popup.hidden = true;
       popup.replaceChildren();
       return;
     }
     popup.replaceChildren();
+
+    // 让所有说明对齐在同一列：按最长候选名估算宽度，再交给 CSS 变量。
+    let longestName = 0;
+    for (const suggestion of suggestions) {
+      longestName = Math.max(longestName, suggestion.displayText.length);
+    }
+    const nameWidth = Math.min(260, Math.max(72, longestName * 7.6 + 14));
+    popup.style.setProperty('--terminal-autocomplete-name-width', `${Math.round(nameWidth)}px`);
+
     suggestions.forEach((suggestion, index) => {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'terminal-autocomplete-item';
       row.dataset.index = String(index);
+      row.dataset.source = suggestion.source;
+      // 完整命令行在悬停时可见：候选只显示子命令本身，避免长命令挤掉说明。
+      row.title = suggestion.text;
       row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', String(index === selectedIndex));
       row.classList.toggle('is-selected', index === selectedIndex);
+
+      const badge = document.createElement('span');
+      badge.className = 'terminal-autocomplete-item-badge';
+      badge.dataset.source = suggestion.source;
+      badge.textContent = SOURCE_BADGES[suggestion.source];
+      badge.setAttribute('aria-hidden', 'true');
+      row.append(badge);
 
       const text = document.createElement('span');
       text.className = 'terminal-autocomplete-item-text';

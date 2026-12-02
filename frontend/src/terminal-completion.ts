@@ -1,5 +1,6 @@
 import type { CommandHistoryStore } from './command-history.ts';
 import { COMMON_COMMANDS } from './shell-commands.ts';
+import { findSubcommands } from './shell-subcommands.ts';
 import {
   resolvePathCompletionQuery,
   type DirectoryCache,
@@ -7,7 +8,7 @@ import {
   type PathCompletionQuery,
 } from './terminal-directory.ts';
 
-export type SuggestionSource = 'history' | 'command' | 'path' | 'snippet';
+export type SuggestionSource = 'history' | 'command' | 'subcommand' | 'path' | 'snippet';
 
 export interface CompletionSuggestion {
   /** 补全后的完整命令行；接受时只发送与当前输入不同的尾部。 */
@@ -285,12 +286,77 @@ function snippetSuggestions(
   return suggestions;
 }
 
+/** `sudo` / `env` 之类的前缀不改变后面真正要执行的命令。 */
+const COMMAND_PREFIXES: ReadonlySet<string> = new Set([
+  'sudo', 'doas', 'command', 'exec', 'nohup', 'time', 'builtin', 'env',
+]);
+
+/** 找到真正命令所在的下标：跳过环境变量赋值和 sudo 等包装命令。 */
+function resolveCommandIndex(tokens: readonly string[]): number {
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index] ?? '';
+    if (!token) return -1;
+    if (COMMAND_PREFIXES.has(token) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  const token = tokens[index];
+  if (!token || token.startsWith('-')) return -1;
+  return index;
+}
+
+/** 二级 / 三级子命令：`docker r`、`git remote a`、`kubectl get po`。 */
+function subcommandSuggestions(
+  request: CompletionRequest,
+  context: CommandLineContext,
+): CompletionSuggestion[] {
+  const commandIndex = resolveCommandIndex(context.tokens);
+  if (commandIndex < 0 || context.wordIndex <= commandIndex) return [];
+  const command = commandBaseName(context.tokens[commandIndex] ?? '');
+  const word = context.currentWord;
+  // 选项补全不在本目录里维护，避免把 `--help` 之类误配成子命令。
+  if (word.startsWith('-')) return [];
+
+  const path: string[] = [];
+  for (let index = commandIndex + 1; index < context.wordIndex; index += 1) {
+    const token = context.tokens[index] ?? '';
+    if (!token || token.startsWith('-')) return [];
+    path.push(token);
+  }
+
+  return findSubcommands(command, path, word, request.language).map((node) => ({
+    text: replaceCurrentWord(context.commandLine, context, node.name),
+    displayText: node.name,
+    description: node.description,
+    source: 'subcommand',
+    // 让位给真实历史命中（940 起），但仍排在常用命令和路径之前。
+    score: 930,
+  }));
+}
+
 function dedupe(suggestions: CompletionSuggestion[], limit: number): CompletionSuggestion[] {
   const best = new Map<string, CompletionSuggestion>();
   for (const suggestion of suggestions) {
     if (!suggestion.text.trim()) continue;
     const existing = best.get(suggestion.text);
-    if (!existing || suggestion.score > existing.score) best.set(suggestion.text, suggestion);
+    if (!existing) {
+      best.set(suggestion.text, suggestion);
+      continue;
+    }
+    const base = suggestion.score > existing.score ? suggestion : existing;
+    const extra = base === suggestion ? existing : suggestion;
+    // 历史命中与子命令同名时保留历史的排序位次，但补上子命令的作用说明。
+    if (base.source === 'history' && extra.source === 'subcommand' && extra.description) {
+      best.set(suggestion.text, {
+        ...base,
+        description: base.description ? `${extra.description} · ${base.description}` : extra.description,
+      });
+    } else {
+      best.set(suggestion.text, base);
+    }
   }
   return [...best.values()]
     .sort((left, right) => {
@@ -313,6 +379,7 @@ export function getCompletions(request: CompletionRequest): CompletionResult {
   const suggestions: CompletionSuggestion[] = [
     ...historySuggestions(request, context),
     ...commandSuggestions(request, context),
+    ...subcommandSuggestions(request, context),
     ...snippetSuggestions(request, context),
   ];
 

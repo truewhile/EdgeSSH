@@ -25,6 +25,34 @@ test('命令预判：目录预读后给出路径候选，右方向键接受', as
     .join('')).toContain('cat /root/README.md');
 });
 
+test('二级命令提示：docker r 列出子命令与中文说明，右方向键补全', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
+  const fixture = await fileFixture(page, { shell: true });
+  await connectFiles(page);
+  await page.locator('#files-terminal').click();
+  await expect(page.locator('#terminal-tools')).toBeVisible();
+  await expect(page.locator('.xterm-screen')).toContainText('root@mock:/root#');
+
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('docker r');
+
+  const popup = page.locator('.terminal-autocomplete-popup');
+  await expect(popup).toBeVisible();
+  const items = popup.locator('.terminal-autocomplete-item');
+  await expect(items).toHaveCount(5);
+  await expect(items.nth(0)).toContainText('rename');
+  await expect(items.nth(0)).toContainText('重命名容器');
+  await expect(items.nth(4)).toContainText('run');
+  await expect(items.nth(4)).toContainText('在新容器中运行命令');
+  await expect(items.nth(0).locator('.terminal-autocomplete-item-badge')).toHaveText('S');
+
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => fixture.calls
+    .filter((call) => call.type === 'input')
+    .map((call) => call.data)
+    .join('')).toContain('docker rename');
+});
+
 test('目录预读：cd 进入新目录后自动预读该目录', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === 'mobile', '键盘交互只在桌面布局验证');
   const fixture = await fileFixture(page, { shell: true });
