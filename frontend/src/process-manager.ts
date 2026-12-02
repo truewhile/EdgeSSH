@@ -227,6 +227,10 @@ export class ProcessManager {
   // pid -> requestId for the kill that is currently awaiting an SSH response. Used to dedupe
   // accidental repeat clicks on the same row while a previous request is still in flight.
   private readonly pendingKillsByPid = new Map<number, string>();
+  // 远端 top 采样是否正在运行。页面隐藏时停掉它，回到前台再恢复。
+  private sampling = false;
+  private pageVisible = !document.hidden;
+  private resumeTimer: number | null = null;
 
   constructor(options: ProcessManagerOptions) {
     this.elements = options.elements;
@@ -300,7 +304,8 @@ export class ProcessManager {
         );
       }
       this.reconnectAttempts = 0;
-      socket.send(JSON.stringify({ type: 'process_start' }));
+      // 页面在后台时不启动远端 top 循环，等用户回到前台再采样。
+      if (this.pageVisible) this.startSampling();
     });
     socket.addEventListener('message', (event) => {
       if (!this.isCurrent(socket, generation) || typeof event.data !== 'string') return;
@@ -316,6 +321,7 @@ export class ProcessManager {
         `[WS-Reconnect] ${new Date().toISOString()} | Process | disconnect | code=${event.code} | reason="${event.reason}"`,
       );
       this.socket = null;
+      this.sampling = false;
       if (event.code !== 1000 && event.code !== 1005) {
         // Unexpected drop. Auto-reconnect unless the user intentionally tore the session down.
         if (this.wantConnection) {
@@ -327,8 +333,44 @@ export class ProcessManager {
     });
   }
 
+  /**
+   * 页面隐藏时停掉远端的 top 采样循环（每 2 秒一次），回到前台再恢复。
+   * 会话本身不受影响：WebSocket 保持连接，只是不再采样，省掉 DO 的解析 CPU 和远端负载。
+   */
+  setPageVisible(visible: boolean): void {
+    if (this.resumeTimer !== null) {
+      window.clearTimeout(this.resumeTimer);
+      this.resumeTimer = null;
+    }
+    this.pageVisible = visible;
+    if (!visible) {
+      this.stopSampling();
+      return;
+    }
+    if (this.sampling || this.socket?.readyState !== WebSocket.OPEN) return;
+    // 等上一次 process_stop 的通道关闭完成，避免后端以「通道仍在关闭」拒绝立即重开。
+    this.resumeTimer = window.setTimeout(() => {
+      this.resumeTimer = null;
+      this.startSampling();
+    }, 400);
+  }
+
+  private startSampling(): void {
+    if (this.sampling || this.socket?.readyState !== WebSocket.OPEN) return;
+    this.socket.send(JSON.stringify({ type: 'process_start' }));
+    this.sampling = true;
+  }
+
+  private stopSampling(): void {
+    if (!this.sampling) return;
+    this.sampling = false;
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: 'process_stop' }));
+  }
+
   reset(): void {
     this.wantConnection = false;
+    if (this.resumeTimer !== null) { window.clearTimeout(this.resumeTimer); this.resumeTimer = null; }
+    this.sampling = false;
     this.clearReconnectTimer();
     this.resetSocket();
     this.snapshot = null;

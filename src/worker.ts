@@ -1,6 +1,6 @@
 import type { Env } from './types';
 import { SSHSessionDO } from './backend/durable-object';
-import { corsPreflightResponse, corsResponse, hasValidWebSocketOrigin, httpsRedirect, isProductionHttp, jsonError, secureResponse } from './http-security';
+import { corsPreflightResponse, corsResponse, hasValidWebSocketOrigin, httpsRedirect, isProductionHttp, jsonError, secureResponse, withAssetCaching } from './http-security';
 import { currentAccount } from './accounts/auth';
 import { authRoute } from './accounts/auth-routes';
 import { authProvider } from './accounts/auth-provider';
@@ -186,7 +186,7 @@ export default {
       }
       if (isApiRequest) return corsResponse(jsonError('Not found', 404));
       if (!env.ASSETS) return jsonError('Static assets binding is not configured', 503);
-      return secureResponse(await env.ASSETS.fetch(request));
+      return secureResponse(withAssetCaching(await env.ASSETS.fetch(request), url.pathname));
     } catch (error) {
       const response = apiFailure(error);
       return isApiRequest ? corsResponse(response) : response;

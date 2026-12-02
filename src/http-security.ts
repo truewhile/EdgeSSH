@@ -1,3 +1,21 @@
+// Vite 的 /assets/ 文件名带内容哈希，可以长期缓存；其余静态文件（图标、国旗）缓存一天。
+// HTML 必须每次重新校验，否则部署后旧页面仍会引用已被替换的 chunk。
+const HASHED_ASSET = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i;
+
+/**
+ * 静态资源默认 `max-age=0, must-revalidate`，每次刷新都会重新回源并计入一次 Worker 请求。
+ * 这里给可长期缓存的资源补上 Cache-Control，让重复访问不再产生请求。
+ */
+export function withAssetCaching(response: Response, pathname: string): Response {
+  const contentType = response.headers.get('Content-Type') ?? '';
+  const cacheControl = contentType.includes('text/html')
+    ? 'no-cache'
+    : HASHED_ASSET.test(pathname) ? 'public, max-age=31536000, immutable' : 'public, max-age=86400';
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', cacheControl);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 export function secureResponse(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set('Strict-Transport-Security', 'max-age=31536000');

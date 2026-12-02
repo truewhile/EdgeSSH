@@ -63,6 +63,18 @@ export class SSHAuthDefectError extends Error {
   }
 }
 
+/**
+ * 看门狗：SSH 会话必须持有活动的 TCP socket，Durable Object 无法休眠，
+ * 因此只要会话还活着就一直在计 Duration。这两个阈值负责在客户端已经离开、
+ * 或用户长时间没有操作时主动断开，把「对象常驻」的时间压到实际使用时长。
+ */
+export interface SessionWatchdog {
+  /** 客户端停止发送应用层心跳后的宽限时间；0 表示不检查。只对发送过心跳的客户端生效。 */
+  clientTimeoutMs?: number;
+  /** 终端无输入也无输出时的空闲上限；0 表示不检查。 */
+  idleTimeoutMs?: number;
+}
+
 type Phase = 'version' | 'kex' | 'host-confirm' | 'auth' | 'pty' | 'shell' | 'ready' | 'closed';
 interface PendingSFTPChannelOpen {
   readonly channelID: number;
@@ -117,6 +129,12 @@ const PROCESS_KILL_MAX_BUFFER_BYTES = 4 * 1024;
 const SYSTEM_PROBE_TIMEOUT_MS = 10_000;
 const SYSTEM_PROBE_MAX_BUFFER_BYTES = 16 * 1024;
 const KEEPALIVE_NAME = new TextEncoder().encode('keepalive@openssh.com');
+const KEEPALIVE_INTERVAL_MS = 25_000;
+
+function normalizeLimit(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Math.floor(value), 24 * 60 * 60_000);
+}
 
 export class SSHSession {
   private readonly encoder = new TextEncoder();
@@ -185,16 +203,27 @@ export class SSHSession {
   private keepalivePending = 0;
   private shellTimer: ReturnType<typeof setTimeout> | null = null;
   private lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly watchdog: Required<SessionWatchdog>;
+  /** 最近一次收到客户端应用层消息（含心跳）的时间。 */
+  private lastClientMessageAt = Date.now();
+  /** 最近一次终端输入或输出的时间；心跳不算操作。 */
+  private lastActivityAt = Date.now();
+  /** 只有发送过应用层心跳的客户端才参与掉线检测，CLI 走 WebSocket 协议层 ping，不发送这类帧。 */
+  private heartbeatSeen = false;
   private execExitCode: number | null = null;
   private execSignal: string | null = null;
   private execOutputBytes = 0;
   private readTask: Promise<void> | null = null;
   private pendingHostConfirmation: { fingerprint: string; resolve: (accepted: boolean) => void } | null = null;
 
-  constructor(ws: WebSocket, socket: Socket, config: SSHConnectionConfig) {
+  constructor(ws: WebSocket, socket: Socket, config: SSHConnectionConfig, watchdog: SessionWatchdog = {}) {
     this.ws = ws;
     this.socket = socket;
     this.config = config;
+    this.watchdog = {
+      clientTimeoutMs: normalizeLimit(watchdog.clientTimeoutMs),
+      idleTimeoutMs: normalizeLimit(watchdog.idleTimeoutMs),
+    };
   }
 
   async start(): Promise<void> {
@@ -229,9 +258,11 @@ export class SSHSession {
 
   async handleClientMessage(message: string | ArrayBuffer): Promise<void> {
     if (this.phase === 'closed') return;
+    this.lastClientMessageAt = Date.now();
     if (message instanceof ArrayBuffer) {
       if (this.config.mode) throw new Error('Terminal input is disabled for this session');
       if (message.byteLength > 64 * 1024) throw new Error('Binary terminal input exceeds 64 KiB');
+      this.touchActivity();
       this.queueInput(new Uint8Array(message));
       return;
     }
@@ -244,10 +275,13 @@ export class SSHSession {
       const pending = this.pendingHostConfirmation;
       if (!pending || typeof value.accept !== 'boolean' || value.fingerprint !== pending.fingerprint) throw new Error('Invalid host key decision');
       this.pendingHostConfirmation = null;
+      this.touchActivity();
       pending.resolve(value.accept);
       return;
     }
     if (value.type === 'ping') {
+      // 心跳只用于判断浏览器是否还在，不计入「用户操作」，否则空闲检测永远不会触发。
+      this.heartbeatSeen = true;
       this.sendJson({ type: 'pong' });
       return;
     }
@@ -256,11 +290,13 @@ export class SSHSession {
       ? [value.cols, value.rows]
       : Array.isArray(value.resize) ? value.resize : null;
     if (resize) {
+      this.touchActivity();
       await this.resize(resize[0], resize[1]);
       return;
     }
     if (value.type === 'input' || (value.type === undefined && typeof value.data === 'string')) {
       if (typeof value.data !== 'string' || value.data.length > 256 * 1024) throw new Error('Invalid terminal input');
+      this.touchActivity();
       this.queueInput(this.encoder.encode(value.data));
       return;
     }
@@ -842,7 +878,7 @@ export class SSHSession {
       if (isShell) {
         if (this.phase === 'shell') this.markReady();
         if (this.config.mode === 'exec') this.sendExecOutput(output, false);
-        else this.ws.send(output);
+        else { this.touchActivity(); this.ws.send(output); }
       } else if (channel === this.systemProbe?.channel) {
         this.appendSystemProbeOutput(this.systemProbe, output);
       } else if (channel === this.sftpChannel && this.sftpHandler) {
@@ -865,7 +901,7 @@ export class SSHSession {
       if (isShell) {
         if (this.phase === 'shell') this.markReady();
         if (this.config.mode === 'exec') this.sendExecOutput(output, true);
-        else this.ws.send(output);
+        else { this.touchActivity(); this.ws.send(output); }
       } else if (channel === this.systemProbe?.channel) {
         // 探测命令的 stderr 只代表该功能不可用，不应影响已经建立的终端会话。
       } else if (channel === this.sftpChannel) {
@@ -1086,6 +1122,7 @@ export class SSHSession {
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('Invalid process-monitor message');
     const value = decoded as Record<string, unknown>;
     if (value.type === 'ping') { this.sendProcessJson({ type: 'pong' }); return; }
+    this.touchActivity();
     if (value.type === 'process_start') { await this.openProcessChannel(); return; }
     if (value.type === 'process_stop') { await this.closeProcessChannel(); return; }
     if (value.type === 'process_kill') {
@@ -1372,6 +1409,7 @@ export class SSHSession {
 
   async handleSFTPClientMessage(message: string | ArrayBuffer): Promise<void> {
     if (this.phase === 'closed' || !this.sftpWebSocket) return;
+    this.touchActivity();
     if (message instanceof ArrayBuffer) {
       if (message.byteLength === 0 || message.byteLength > 64 * 1024) {
         this.sendSFTPError('upload', 'Invalid upload chunk');
@@ -1632,6 +1670,7 @@ export class SSHSession {
   private startKeepalive(): void {
     this.keepaliveTimer = setInterval(() => {
       if (this.phase === 'closed') return;
+      if (this.enforceWatchdog()) return;
       if (this.keepalivePending >= 3) {
         this.fail(new Error('SSH keepalive timed out'), 'keepalive_timeout');
         return;
@@ -1643,7 +1682,32 @@ export class SSHSession {
       payload.set(KEEPALIVE_NAME, 5);
       payload[payload.length - 1] = 1;
       void this.sendEncrypted(payload).catch((error) => this.fail(error, 'keepalive_failed'));
-    }, 25_000);
+    }, KEEPALIVE_INTERVAL_MS);
+  }
+
+  /**
+   * 复用 25 秒的 SSH keepalive 定时器做看门狗，不额外启动计时器。
+   * 返回 true 表示会话已被关闭，本轮不再发送 keepalive。
+   */
+  private enforceWatchdog(): boolean {
+    const now = Date.now();
+    // 浏览器标签页被系统挂起或网络中断时不会发送关闭帧，只有应用层心跳能证明它还在。
+    if (this.watchdog.clientTimeoutMs > 0 && this.heartbeatSeen
+      && now - this.lastClientMessageAt >= this.watchdog.clientTimeoutMs) {
+      this.endExpired(new Error('Browser disconnected; the SSH session was closed to save Durable Objects usage.'), 'client_timeout');
+      return true;
+    }
+    // exec/sftp 会话有自带的 timeoutMs，forward 会话有转发 TTL，二者都不参与空闲回收。
+    if (this.watchdog.idleTimeoutMs > 0 && !this.config.timeoutMs && this.config.mode !== 'forward'
+      && now - this.lastActivityAt >= this.watchdog.idleTimeoutMs) {
+      this.endExpired(new Error('The session was closed after prolonged inactivity; reconnect to continue.'), 'idle_timeout');
+      return true;
+    }
+    return false;
+  }
+
+  private touchActivity(): void {
+    this.lastActivityAt = Date.now();
   }
 
   private async sendPlain(payload: Uint8Array): Promise<void> {
@@ -1781,5 +1845,14 @@ export class SSHSession {
     const retryable = !(error instanceof SSHAuthDefectError);
     this.sendJson({ type: 'error', event, message, ...(retryable ? {} : { retryable: false }) });
     this.close(false, retryable ? 1011 : 4001);
+  }
+
+  /**
+   * 看门狗主动回收会话：先告知原因，再用 1000 正常关闭。
+   * 1000 不会被客户端重连管理器当成掉线，否则会立刻重新建连，白白恢复 Duration 计费。
+   */
+  private endExpired(error: Error, event: string): void {
+    this.sendJson({ type: 'error', event, message: error.message, retryable: false });
+    this.close(true);
   }
 }

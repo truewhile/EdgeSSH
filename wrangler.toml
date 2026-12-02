@@ -18,6 +18,12 @@ run_worker_first = true
 
 [vars]
 CONNECT_TIMEOUT_MS = "10000"
+# SSH 会话必须持有活动的 TCP 连接，Durable Object 无法休眠，Duration 按墙上时间计费。
+# 128 MB 对象每天免费额度约 13,000 GB-s，只够常驻约 28.9 小时，因此空闲会话要主动回收。
+# 浏览器停止发送应用层心跳（25 秒一次）后的宽限时间；0 关闭掉线检测。
+SESSION_CLIENT_TIMEOUT_MS = "540000"
+# 终端既无输入也无输出时的空闲上限；0 关闭空闲回收（部分长任务可能需要调大或关闭）。
+SESSION_IDLE_TIMEOUT_MS = "1800000"
 
 [[durable_objects.bindings]]
 name = "SSH_SESSIONS"

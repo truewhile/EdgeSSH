@@ -2,7 +2,7 @@ import { connect } from 'cloudflare:sockets';
 import { parseConnectMessage, type Env } from '../types';
 import { assertPublicTarget, toSocketHostname } from './security';
 import { createTicket, verifyTicket } from './security';
-import { SSHSession, SSHAuthDefectError } from './session';
+import { SSHSession, SSHAuthDefectError, type SessionWatchdog } from './session';
 import { SSHAuth } from '../ssh/auth';
 import { readKeychainKey } from '../accounts/keychain';
 import { APIError } from '../accounts/http';
@@ -30,6 +30,18 @@ type AuxiliaryAttachToken = SFTPAttachToken;
 const TICKET_STORAGE_KEY = 'session-ticket';
 const SFTP_ATTACH_TOKEN_TTL_MS = 10 * 60 * 1000;
 const SFTP_ATTACH_TOKEN_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// SSH 会话必须持有活动的 TCP socket，对象无法休眠，Duration 按墙上时间计费。
+// 9 分钟无心跳即视为浏览器已离开；30 分钟无输入输出视为空闲。
+// 128 MB 对象每天免费额度约 13,000 GB-s，只够常驻约 28.9 小时。
+const DEFAULT_CLIENT_TIMEOUT_MS = 9 * 60 * 1000;
+const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+function readTimeoutMs(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return Math.min(Math.floor(parsed), 24 * 60 * 60 * 1000);
+}
 interface RetainedForwarding { expiresAt: number; timeout: ReturnType<typeof setTimeout> }
 
 export class SSHSessionDO implements DurableObject {
@@ -239,7 +251,7 @@ export class SSHSessionDO implements DurableObject {
       const socket = await this.openVerifiedAddress(verifiedAddresses, config.port, pending);
       this.assertConnectionActive(ws, pending, socket);
 
-      const ssh = new SSHSession(ws, socket, config);
+      const ssh = new SSHSession(ws, socket, config, this.sessionWatchdog());
       const token = this.sftpTokenByMainWebSocket.get(ws);
       const sftpAttach = token ? this.sftpAttachTokens.get(token) : undefined;
       if (sftpAttach) {
@@ -295,6 +307,14 @@ export class SSHSessionDO implements DurableObject {
   private connectTimeout(): number {
     const configured = Number(this.env.CONNECT_TIMEOUT_MS ?? 10_000);
     return Number.isFinite(configured) ? Math.min(30_000, Math.max(2_000, Math.floor(configured))) : 10_000;
+  }
+
+  /** 把环境变量换算成 SSHSession 的掉线/空闲阈值；0 表示关闭该项回收。 */
+  private sessionWatchdog(): SessionWatchdog {
+    return {
+      clientTimeoutMs: readTimeoutMs(this.env.SESSION_CLIENT_TIMEOUT_MS, DEFAULT_CLIENT_TIMEOUT_MS),
+      idleTimeoutMs: readTimeoutMs(this.env.SESSION_IDLE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS),
+    };
   }
 
   private async consumeTicket(ticket: string, ip: string): Promise<boolean> {

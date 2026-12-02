@@ -287,6 +287,8 @@ export class FileManager {
   private wantConnection = false;
   /** Last attach URL, saved for reconnection. */
   private url: string | null = null;
+  /** 延迟 attach 用的地址：只有真正打开文件面板时才建立 SFTP 通道。 */
+  private attachUrl: string | null = null;
   /** Pending reconnect timer id, null when idle. */
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   /** Current reconnect attempt count (0 = no attempt). */
@@ -310,6 +312,22 @@ export class FileManager {
     this.pathStorage = resolvePathStorage();
     this.bindControls();
     this.renderDisconnected();
+  }
+
+  /**
+   * 只记录 SFTP 附着地址，不建连。SSH 会话就绪时终端本身并不需要 SFTP，
+   * 打开文件面板前不建立通道可以省掉一条 WebSocket、一次通道打开和一次目录读取。
+   */
+  setAttachUrl(url: string): void {
+    this.attachUrl = url;
+  }
+
+  /** 用户第一次打开文件面板时按需建连；正在连接或重连时不重复创建。 */
+  ensureAttached(): void {
+    if (!this.attachUrl || this.reconnectTimer !== null) return;
+    // readyState < CLOSING 表示连接仍然可用；CLOSING/CLOSED 的旧 socket 允许直接重建。
+    if (this.socket && this.socket.readyState < WebSocket.CLOSING) return;
+    try { this.attach(this.attachUrl); } catch { /* attach() 已经提示错误 */ }
   }
 
   attach(url: string): void {
@@ -393,6 +411,7 @@ export class FileManager {
   }
 
   reset(): void {
+    this.attachUrl = null;
     this.resetConnection(false);
   }
 

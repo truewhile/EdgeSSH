@@ -238,6 +238,8 @@ const SERVER_MESSAGE_TRANSLATIONS: Record<string, string> = {
   'Terminal is not ready': '终端尚未就绪',
   'Terminal input queue limit exceeded': '终端输入队列已超出限制',
   'SSH keepalive timed out': 'SSH 保活响应超时',
+  'Browser disconnected; the SSH session was closed to save Durable Objects usage.': '浏览器已断开，SSH 会话已关闭以节省 Durable Objects 用量',
+  'The session was closed after prolonged inactivity; reconnect to continue.': '会话长时间无操作已自动断开，重新连接即可继续',
   'Session closed': '会话已关闭',
   'SSH session failed': 'SSH 会话失败',
 };
@@ -1660,6 +1662,7 @@ function setWorkspaceTab(tab: WorkspaceTab | null, focus = false, rovingTab = ta
     snippetPanel.style.display = host ? '' : 'none';
   }
   if (tab !== null) applySideWidth();
+  if (tab === 'files') fileManager?.ensureAttached();
   agentPanel?.setVisible(tab === 'agent');
   commandHistoryPanel?.setVisible(tab === 'history');
   if (tab === 'log') requestAnimationFrame(() => { ui.eventLog.scrollTop = ui.eventLog.scrollHeight; });
@@ -1738,14 +1741,11 @@ function handleServerMessage(message: ServerMessage): void {
       event(bilingual('收到无效的文件管理连接信息。', 'Received invalid file-management connection details.'), 'protocol', true);
       return;
     }
-    try {
-      fileManager.attach(message.url);
-    } catch {
-      event(bilingual('无法打开文件管理连接。', 'Could not open the file-management connection.'), 'sftp', true);
-      return;
-    }
+    // 先只记录地址：终端会话不需要 SFTP，等用户真正打开文件面板再建立通道。
+    fileManager.setAttachUrl(message.url);
+    if (activeWorkspaceTab === 'files' || document.body.dataset.view === 'files') fileManager.ensureAttached();
     fileTree.setReady(true);
-    event(bilingual('文件管理通道已可用。', 'File management channel is available.'), 'sftp');
+    event(bilingual('文件管理通道已就绪，打开文件面板即可使用。', 'File management is ready; open the files panel to use it.'), 'sftp');
     return;
   }
   if (type === 'process_attach') {
@@ -2557,6 +2557,11 @@ window.addEventListener('beforeunload', (event) => {
   processManager.reset();
   resetNetworkMetric();
   socket?.close(1000, 'Page closed');
+});
+
+document.addEventListener('visibilitychange', () => {
+  // 标签页在后台时停掉远端 top 采样：既省 Durable Object 的解析 CPU，也减轻远端负载。
+  processManager?.setPageVisible(!document.hidden);
 });
 
 document.addEventListener('keydown', (keyEvent) => {

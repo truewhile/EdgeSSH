@@ -217,6 +217,30 @@ EdgeSSH-Auto-Update: true
 
 `DB`、`SSH_SESSIONS`、`ASSETS` 是资源绑定，不是需要用户创建的变量。`CONNECT_TIMEOUT_MS` 已有默认值 `10000`。
 
+<a id="durable-object-duration"></a>
+
+## Durable Objects Duration 用量与空闲回收
+
+每个 SSH 会话都是一个 Durable Object，它必须持有一条到目标主机的 TCP 连接和 SSH 加密状态，因此**无法进入休眠**。只要会话还在，Duration 就按墙上时间计费：128 MB 对象每天 13,000 GB-s 的免费额度约等于连续运行 28.9 小时，同时开两三个终端标签页一整天就会用完，之后新连接会直接报错。
+
+代码已经用 `state.acceptWebSocket()`（WebSocket Hibernation API）接收连接，但休眠只能发生在没有任何事件、定时器和未完成 I/O 的时候，所以活跃的 SSH 会话达不到这个条件。真正能降低 Duration 的是让会话尽快结束，`wrangler.toml` 的 `[vars]` 提供两个阈值：
+
+| 变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `SESSION_CLIENT_TIMEOUT_MS` | `540000`（9 分钟） | 浏览器每 25 秒发一次应用层心跳；超过该时间没有心跳就认为标签页已挂起或网络已断，主动关闭会话。CLI 使用 WebSocket 协议层 ping，不发送应用层心跳，因此不受影响。 |
+| `SESSION_IDLE_TIMEOUT_MS` | `1800000`（30 分钟） | 终端既无输入也无输出达到该时间就关闭会话，避免后台标签页整夜占用 Duration。`exec` / `sftp` 会话自带生命周期上限，转发会话受转发 TTL 限制，都不参与该回收。 |
+
+两个值设为 `0` 可分别关闭。执行长时间静默任务（例如 `sleep` 或没有任何输出的构建）时，可调大或关闭 `SESSION_IDLE_TIMEOUT_MS`。会话被回收后页面会提示原因，重新连接即可继续；这是有意不做自动重连的，否则会立刻重建会话，抵消回收的意义。
+
+此外建议在 Cloudflare 控制台为 Durable Objects 设置 spending limit，避免误用重新打满额度。
+
+### 其他降占用措施
+
+- **按需建立 SFTP 通道**：SSH 会话就绪后只记录附着地址，用户第一次打开文件面板时才建立 SFTP 通道并读取目录。只用终端时不再产生这条 WebSocket、通道打开和目录读取。
+- **页面隐藏时暂停进程采样**：资源指标和进程列表由远端 `top` 每 2 秒采样一次。标签页切到后台（`document.hidden`）时停止采样，回到前台再恢复，避免后台标签页持续消耗 Worker CPU 与远端负载。
+- **静态资源缓存**：HTML 保持 `no-cache`，`/assets/` 下带内容哈希的文件返回 `public, max-age=31536000, immutable`，其余静态文件（图标、国旗）缓存一天。重复访问不再为每个 chunk 各产生一次 Worker 请求；首次访问仍会经过 Worker。
+- **资源绑定请求是主要成本**：如果 Worker 请求量也成为瓶颈，可以把 `wrangler.toml` 的 `run_worker_first` 改为 `false`，让静态资源由边缘直接返回、只有 `/api/*` 等路由进入 Worker。代价是 HTML 不再经过 `secureResponse()` 注入 CSP 等安全头，需要改用 `_headers` 或接受这一变化后再调整。
+
 <a id="worker-runtime-secrets"></a>
 
 ## 密钥生命周期与旧版升级

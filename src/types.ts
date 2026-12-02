@@ -65,6 +65,10 @@ export interface Env {
   SSH_SESSIONS: DurableObjectNamespace;
   ASSETS?: Fetcher;
   CONNECT_TIMEOUT_MS?: string;
+  /** 浏览器停止发送应用层心跳后关闭 SSH 会话的宽限毫秒数；0 关闭该项检查。 */
+  SESSION_CLIENT_TIMEOUT_MS?: string;
+  /** 终端无输入也无输出时关闭 SSH 会话的毫秒数；0 关闭空闲回收。 */
+  SESSION_IDLE_TIMEOUT_MS?: string;
 }
 
 export const SSH_MSG_DISCONNECT = 1;

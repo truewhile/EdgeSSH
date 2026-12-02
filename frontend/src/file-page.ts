@@ -72,6 +72,8 @@ export class FilePage {
     this.panel.setAttribute('role', 'region');
     this.panel.setAttribute('aria-labelledby', 'files-heading');
     this.get('#files-heading').focus();
+    // 第一次进入文件页才建立 SFTP 通道。
+    this.manager.ensureAttached();
     void this.mountList();
   }
 
